@@ -134,3 +134,11 @@ The reusable workflows under `.github/workflows/*.yml` are consumed across the o
   - **CodeQL** `actions/unpinned-tag` — excluded via `query-filters` in the shared `codeql.yml`, with zizmor as the compensating control.
   - **OpenSSF Scorecard** `Pinned-Dependencies` — the action has no per-check opt-out, so the alerts are dismissed as *won't fix* with this section as the reason. The score is affected; that is the accepted cost.
 - **`auto-merge-deps.yml` is frozen by a test.** `.github/actions/dependency-merge-controller/test_contract.py` pins a byte fingerprint of `.github/workflows/auto-merge-deps.yml` (`test_legacy_reusable_is_unchanged`). The fingerprint ignores only action pins, and `test_contract_comments.py` asserts that pin and numeric version bumps are the only edits that keep it. Any other edit fails the "Dependency controller policy fixtures" check, even a one-word input rename. Change the file only together with the fingerprint, as a deliberate change of the contract. `dependency-merge-controller.yml` carries no fingerprint; tests such as `test_wiring.py` and `test_phases.py` parse its structure instead.
+
+## CI capacity
+
+The organisation is on the GitHub Free plan and stays there (decided
+2026-12-09). Free allows 20 concurrent jobs across all repositories, so a
+required check can sit queued for a long time while other repositories run CI;
+on 2026-12-09 required checks waited up to 160 minutes for a runner. A queued
+check is waiting for capacity, not failing: wait for it.
