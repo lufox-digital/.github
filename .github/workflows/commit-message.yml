@@ -187,7 +187,11 @@ jobs:
             fi
 
             CHECKED=$((CHECKED + 1))
-            SUBJECT=$(printf '%s' "$MSG_B64" | base64 -d | head -n 1)
+            # Decode the whole message, then cut the first line in the shell:
+            # a reader that quits early (head) makes base64 die of SIGPIPE on a
+            # long body, and pipefail would then end the step.
+            MESSAGE=$(printf '%s' "$MSG_B64" | base64 -d)
+            SUBJECT="${MESSAGE%%$'\n'*}"
 
             # A here-string, not a pipe: under pipefail a pipe into grep -q
             # can report a match as a failure once the writer gets SIGPIPE.
