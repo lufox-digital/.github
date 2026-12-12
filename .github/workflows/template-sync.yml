@@ -1,0 +1,147 @@
+# Weekly template sync. For every consumer of a template (a repository that
+# carries .github/template.yaml, found by scripts/list-consumers.py) it copies
+# templates/<template>/.github/ into the consumer with
+# `scripts/sync-template.sh --apply-to`. Where that changes a file,
+# scripts/sync_template_pr.py commits the change through the API to branch
+# sync/template-<template>, opens a pull request (or reuses the open one) and
+# enables auto-merge, so the pull request merges once the consumer's required
+# checks pass. Files the consumer lists under intentional-drift in its
+# .github/template.yaml are left alone, as in a manual sync.
+#
+# drift-scan.yml reports drift; this workflow removes it. The manual path,
+# scripts/sync-template.sh and sync-all-consumers.sh, stays for local use.
+#
+# Commits and pull requests are made as the netresearch-project-bot GitHub App
+# (org secrets PROJECT_APP_ID and PROJECT_APP_PRIVATE_KEY), which needs
+# Contents, Pull requests and Workflows write on the consumers. Without the
+# Workflows permission the token step fails, because GitHub refuses a commit
+# to a workflow file without it. A dry run needs no app token: every consumer
+# is public, and it only reads.
+#
+# The schedule syncs consumers of the skill template. Other templates are
+# synced by hand with the template input.
+
+name: Template Sync
+
+on:
+  schedule:
+    # Monday 07:00 UTC, an hour after drift-scan.yml.
+    - cron: "0 7 * * 1"
+  workflow_dispatch:
+    inputs:
+      template:
+        description: "Template whose consumers to sync."
+        required: true
+        type: choice
+        options: [skill, go-app, go-lib, php-module, typo3-extension]
+        default: skill
+      dry-run:
+        description: "List the files that would change and commit nothing."
+        type: boolean
+        default: true
+
+permissions: {}
+
+concurrency:
+  group: template-sync
+  cancel-in-progress: false
+
+jobs:
+  discover:
+    name: Discover consumers
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      matrix: ${{ steps.list.outputs.matrix }}
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: List consumers
+        id: list
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TEMPLATE: ${{ inputs.template || 'skill' }}
+        run: |
+          set -euo pipefail
+          # list-consumers.py exits non-zero on an empty fleet, so a discovery
+          # failure stops the run instead of syncing nothing successfully.
+          MATRIX=$(python3 scripts/list-consumers.py --json --template "$TEMPLATE")
+          echo "matrix=$MATRIX" >> "$GITHUB_OUTPUT"
+
+  sync:
+    name: Sync consumer
+    needs: discover
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      # Each merged sync starts the consumer's CI; three at a time keeps the
+      # free-plan runner pool usable for everything else.
+      max-parallel: 3
+      matrix: ${{ fromJSON(needs.discover.outputs.matrix) }}
+    env:
+      REPO: ${{ matrix.repo }}
+      TEMPLATE: ${{ matrix.template }}
+      DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry-run }}
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+
+      - name: Checkout templates
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          path: templates-src
+
+      - name: Repository name
+        id: name
+        run: echo "name=${REPO#*/}" >> "$GITHUB_OUTPUT"
+
+      - name: Mint consumer-scoped app token
+        id: app-token
+        if: env.DRY_RUN != 'true'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.PROJECT_APP_ID }}
+          private-key: ${{ secrets.PROJECT_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ steps.name.outputs.name }}
+          permission-contents: write
+          permission-pull-requests: write
+          permission-workflows: write
+
+      - name: Checkout consumer
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: ${{ matrix.repo }}
+          token: ${{ steps.app-token.outputs.token || github.token }}
+          persist-credentials: false
+          path: consumer
+
+      - name: Apply template
+        run: bash templates-src/scripts/sync-template.sh "$TEMPLATE" "$REPO" --apply-to "$GITHUB_WORKSPACE/consumer"
+
+      - name: Commit, open pull request, enable auto-merge
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token || github.token }}
+        run: |
+          set -euo pipefail
+          args=("$REPO" "$TEMPLATE" "$GITHUB_WORKSPACE/consumer")
+          if [ "$DRY_RUN" = "true" ]; then
+            args+=(--dry-run)
+          fi
+          python3 templates-src/scripts/sync_template_pr.py "${args[@]}"
