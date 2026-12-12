@@ -16,7 +16,8 @@
 # Contents, Pull requests and Workflows write on the consumers. Without the
 # Workflows permission the token step fails, because GitHub refuses a commit
 # to a workflow file without it. A dry run needs no app token: every consumer
-# is public, and it only reads.
+# is public, and it only reads. A run from a ref other than the default branch
+# is always a dry run.
 #
 # The schedule syncs consumers of the skill template. Other templates are
 # synced by hand with the template input.
@@ -94,7 +95,9 @@ jobs:
     env:
       REPO: ${{ matrix.repo }}
       TEMPLATE: ${{ matrix.template }}
-      DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry-run }}
+      # A run from any ref but the default branch is a dry run: code on an
+      # unreviewed branch must not get the app token.
+      DRY_RUN: ${{ github.ref != format('refs/heads/{0}', github.event.repository.default_branch) || (github.event_name == 'workflow_dispatch' && inputs.dry-run) }}
     steps:
       - name: Harden Runner
         uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
@@ -106,6 +109,12 @@ jobs:
         with:
           persist-credentials: false
           path: templates-src
+
+      - name: Install the hash-pinned PyYAML that sync-template.sh reads template.yaml with
+        run: >-
+          python3 -m pip install --disable-pip-version-check --only-binary=:all:
+          --require-hashes --target "$RUNNER_TEMP/template-sync-python"
+          -r templates-src/scripts/requirements-drift-tests.txt
 
       - name: Repository name
         id: name
@@ -133,6 +142,9 @@ jobs:
           path: consumer
 
       - name: Apply template
+        env:
+          PYTHONPATH: ${{ runner.temp }}/template-sync-python
+          PYTHONDONTWRITEBYTECODE: '1'
         run: bash templates-src/scripts/sync-template.sh "$TEMPLATE" "$REPO" --apply-to "$GITHUB_WORKSPACE/consumer"
 
       - name: Commit, open pull request, enable auto-merge

@@ -112,6 +112,12 @@ class FileChangesTest(Base):
             base64.b64decode(changes["additions"][1]["contents"]), b"\x00bin\n")
         self.assertEqual(changes["deletions"], [{"path": ".github/labeler.yml"}])
 
+    def test_change_outside_github_dir_is_refused(self) -> None:
+        (self.repo / "yaml.py").write_text("x = 1\n")
+        with self.assertRaises(SystemExit) as cm:
+            sync_template_pr.file_changes(self.repo)
+        self.assertIn("yaml.py", str(cm.exception))
+
     def test_clean_checkout_has_no_changes(self) -> None:
         self.assertEqual(sync_template_pr.file_changes(self.repo), {})
 

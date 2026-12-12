@@ -6,7 +6,7 @@ Usage:
 
 <checkout> is a checkout of the default branch of <owner/repo> in which
 scripts/sync-template.sh --apply-to has copied the template. This script reads
-what changed there (git status), and:
+what changed there (git status), refuses any change outside .github/, and:
 
   1. points branch sync/template-<template> at the head of the default branch
      (creating it, or resetting an earlier sync commit),
@@ -56,6 +56,10 @@ def file_changes(checkout: Path) -> dict:
         status, path = entry[:2], entry[3:]
         if "R" in status or "C" in status:
             raise SystemExit(f"unexpected rename or copy in the checkout: {entry!r}")
+        if not path.startswith(".github/"):
+            # The template governs .github/ only; anything else changed in the
+            # checkout did not come from the template and is not committed.
+            raise SystemExit(f"change outside .github/ in the checkout: {path}")
         if "D" in status:
             deletions.append({"path": path})
         else:

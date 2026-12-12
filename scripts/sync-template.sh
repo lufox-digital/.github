@@ -130,7 +130,9 @@ fi
 DRIFT_PATHS=()
 if [ -f .github/template.yaml ]; then
   DRIFT_ERR_FILE=$(mktemp)
-  if ! DRIFT_OUT=$(python3 - .github/template.yaml 2>"$DRIFT_ERR_FILE" <<'PY'
+  # -P: the current directory is the consumer checkout; without it a yaml.py
+  # there would be imported in place of PyYAML.
+  if ! DRIFT_OUT=$(python3 -P - .github/template.yaml 2>"$DRIFT_ERR_FILE" <<'PY'
 import sys
 try:
     import yaml
