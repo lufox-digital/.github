@@ -70,7 +70,7 @@ if [ ! -d "$TEMPLATE_DIR" ]; then
   exit 1
 fi
 
-if [ -n "$APPLY_TO" ]; then
+if [[ -n "$APPLY_TO" ]]; then
   cd "$APPLY_TO"
 else
   BRANCH_WAS_SUPPLIED=0
@@ -198,7 +198,7 @@ if [ -n "$EXISTING_TEMPLATE_YAML" ]; then
   echo "note: preserved existing .github/template.yaml (intentional-drift state)."
 fi
 
-if [ -n "$APPLY_TO" ]; then
+if [[ -n "$APPLY_TO" ]]; then
   git status --porcelain
   exit 0
 fi

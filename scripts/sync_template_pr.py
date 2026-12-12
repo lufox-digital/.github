@@ -29,9 +29,13 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
+
+TEMPLATES = {"skill", "go-app", "go-lib", "php-module", "typo3-extension"}
+REPO_RE = re.compile(r"[A-Za-z0-9-]+/[A-Za-z0-9._-]+")
 
 TITLE = "ci: sync with lufox-digital/.github templates/{template}"
 BODY = (
@@ -63,7 +67,10 @@ def file_changes(checkout: Path) -> dict:
         if "D" in status:
             deletions.append({"path": path})
         else:
-            data = (checkout / path).read_bytes()
+            target = (checkout / path).resolve()
+            if not target.is_relative_to(checkout.resolve()):
+                raise SystemExit(f"path leaves the checkout: {path}")
+            data = target.read_bytes()
             additions.append({"path": path,
                               "contents": base64.b64encode(data).decode()})
     changes = {}
@@ -97,6 +104,12 @@ def main(argv: list[str]) -> int:
         print(__doc__, file=sys.stderr)
         return 2
     repo, template, checkout = args[0], args[1], Path(args[2])
+    if not REPO_RE.fullmatch(repo):
+        print(f"not an owner/name repository: {repo!r}", file=sys.stderr)
+        return 2
+    if template not in TEMPLATES:
+        print(f"unknown template: {template!r}", file=sys.stderr)
+        return 2
     branch = f"sync/template-{template}"
 
     changes = file_changes(checkout)

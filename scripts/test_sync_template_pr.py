@@ -86,7 +86,7 @@ class Base(unittest.TestCase):
         self.env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}",
                     "GH_LOG": str(self.log)}
 
-    def run_script(self, *extra: str, **env: str) -> subprocess.CompletedProcess:
+    def _run_script(self, *extra: str, **env: str) -> subprocess.CompletedProcess:
         return subprocess.run(
             [sys.executable, str(SCRIPT), "lufox-digital/demo-skill", "skill",
              str(self.repo), *extra],
@@ -118,27 +118,35 @@ class FileChangesTest(Base):
             sync_template_pr.file_changes(self.repo)
         self.assertIn("yaml.py", str(cm.exception))
 
+    def test_symlink_leaving_the_checkout_is_refused(self) -> None:
+        outside = self.tmp / "outside.txt"
+        outside.write_text("secret\n")
+        (self.repo / ".github" / "evil.yml").symlink_to(outside)
+        with self.assertRaises(SystemExit) as cm:
+            sync_template_pr.file_changes(self.repo)
+        self.assertIn("leaves the checkout", str(cm.exception))
+
     def test_clean_checkout_has_no_changes(self) -> None:
         self.assertEqual(sync_template_pr.file_changes(self.repo), {})
 
 
 class MainTest(Base):
     def test_in_sync_makes_no_call(self) -> None:
-        r = self.run_script()
+        r = self._run_script()
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("in sync", r.stdout)
         self.assertEqual(self.calls(), [])
 
     def test_dry_run_lists_files_and_makes_no_call(self) -> None:
         (self.repo / ".github" / "labeler.yml").write_text("a: c\n")
-        r = self.run_script("--dry-run")
+        r = self._run_script("--dry-run")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn(".github/labeler.yml", r.stdout)
         self.assertEqual(self.calls(), [])
 
     def test_new_branch_new_pr_auto_merge(self) -> None:
         (self.repo / ".github" / "labeler.yml").write_text("a: c\n")
-        r = self.run_script()
+        r = self._run_script()
         self.assertEqual(r.returncode, 0, r.stderr)
         calls = self.calls()
         create_ref = [c for c in calls if c["args"][:3] == ["api", "-X", "POST"]]
@@ -159,7 +167,7 @@ class MainTest(Base):
 
     def test_existing_branch_is_reset_and_open_pr_reused(self) -> None:
         (self.repo / ".github" / "labeler.yml").write_text("a: c\n")
-        r = self.run_script(GH_BRANCH_EXISTS="1", GH_OPEN_PR="1")
+        r = self._run_script(GH_BRANCH_EXISTS="1", GH_OPEN_PR="1")
         self.assertEqual(r.returncode, 0, r.stderr)
         calls = self.calls()
         reset = [c for c in calls if c["args"][:3] == ["api", "-X", "PATCH"]]
@@ -170,6 +178,24 @@ class MainTest(Base):
         merge = [json.loads(c["stdin"]) for c in calls
                  if c["stdin"] and "enablePullRequestAutoMerge" in c["stdin"]]
         self.assertEqual([m["variables"]["id"] for m in merge], ["PR_7"])
+
+    def test_invalid_repository_is_refused_before_any_call(self) -> None:
+        (self.repo / ".github" / "labeler.yml").write_text("a: c\n")
+        r = subprocess.run(
+            [sys.executable, str(SCRIPT), "lufox-digital/demo;rm", "skill", str(self.repo)],
+            capture_output=True, text=True, env=self.env, check=False)
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("owner/name", r.stderr)
+        self.assertEqual(self.calls(), [])
+
+    def test_unknown_template_is_refused_before_any_call(self) -> None:
+        (self.repo / ".github" / "labeler.yml").write_text("a: c\n")
+        r = subprocess.run(
+            [sys.executable, str(SCRIPT), "lufox-digital/demo-skill", "../x", str(self.repo)],
+            capture_output=True, text=True, env=self.env, check=False)
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("unknown template", r.stderr)
+        self.assertEqual(self.calls(), [])
 
     def test_failing_gh_call_exits_non_zero(self) -> None:
         (self.repo / ".github" / "labeler.yml").write_text("a: c\n")
