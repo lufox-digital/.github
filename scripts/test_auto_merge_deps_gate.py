@@ -129,9 +129,16 @@ class MergeStepConditionTest(unittest.TestCase):
     def merges(self, **kw) -> bool:
         return evaluate(STEP_IF, context(**kw))
 
-    def test_sync_pull_request_merges_under_safe_updates_only(self):
-        self.assertTrue(self.merges(author=SYNC_BOT, actor=SYNC_BOT, ref="sync/template-skill",
-                                    safe_only=True))
+    def test_sync_pull_request_is_never_merged_here(self):
+        # The job approves it; the sync job merges it after reading its labels
+        # and head again.
+        for safe_only in (True, False):
+            self.assertFalse(self.merges(author=SYNC_BOT, actor=SYNC_BOT,
+                                         ref="sync/template-skill", safe_only=safe_only))
+
+    def test_renovate_still_merges_without_safe_updates_only(self):
+        self.assertTrue(self.merges(author="renovate[bot]", actor="renovate[bot]",
+                                    ref="renovate/x", safe_only=False))
 
     def test_dependabot_major_is_still_left_under_safe_updates_only(self):
         self.assertFalse(self.merges(author="dependabot[bot]", actor="dependabot[bot]",
