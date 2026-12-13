@@ -65,6 +65,13 @@ template is detected and reconciled by dedicated tooling:
   templates. A file the tool can fetch does not belong in every consumer, and
   prose that has to be authoritative belongs in the reusable it documents,
   where it exists once.
+- **Adding or changing a template file:** measure first. Run
+  `sync-template.sh <template> <repo> --apply-to <checkout>` on every consumer
+  and sort each into unchanged, overwritten and created. Land the consumers'
+  `intentional-drift` entries before the template change, ahead of the Monday
+  run, then dispatch `template-sync.yml` with `dry-run` and compare. A consumer
+  workflow that the change removes or renames may be a required check in
+  classic branch protection, which `rules/branches/main` does not show.
 
 ## Stuck Renovate pull requests
 
