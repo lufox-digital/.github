@@ -45,11 +45,14 @@ template is detected and reconciled by dedicated tooling:
   every consumer.
 - **Fix automatically:** `.github/workflows/template-sync.yml` runs weekly
   (Mon 07:00 UTC, skill template) and on `workflow_dispatch` (`template:`,
-  `dry-run:`, default on). Per consumer it runs `sync-template.sh --apply-to`
-  on a checkout, then `scripts/sync_template_pr.py` commits the change through
-  the GraphQL API (signed by GitHub) to `sync/template-<template>`, opens or
-  reuses the pull request and enables auto-merge. It runs as the
-  netresearch-project-bot app, which needs Contents, Pull requests and
+  `dry-run:`, default on; `repository:` limits a run to one consumer). Per
+  consumer it runs `sync-template.sh --apply-to` on a checkout, then
+  `scripts/sync_template_pr.py` commits the change through the GraphQL API
+  (signed by GitHub) to `sync/template-<template>`, opens or reuses the pull
+  request, waits up to 60 minutes for its checks and merges it (on a
+  merge-queue branch: enqueues it). The consumer's `auto-merge-deps.yml`
+  approves sync pull requests of the app and may merge them first. It runs as
+  the netresearch-project-bot app, which needs Contents, Pull requests and
   Workflows write.
 - **Scope:** templates carry only what every consumer of that template needs.
   Dependency updates come from Renovate; the templates ship no

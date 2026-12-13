@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Commit a template sync through the GitHub API and open an auto-merging PR.
+"""Commit a template sync through the GitHub API and open a pull request.
 
 Usage:
   sync_template_pr.py <owner/repo> <template> <checkout> [--dry-run]
@@ -15,7 +15,18 @@ what changed there (git status), refuses any change outside .github/, and:
      creates it again at the head of the default branch,
   3. commits the changed files to it with the GraphQL createCommitOnBranch
      mutation, so GitHub signs the commit,
-  4. opens a pull request for the branch and enables auto-merge.
+  4. opens a pull request for the branch,
+  5. waits until its checks pass and it is approved, then merges it, which on
+     a branch with a merge queue adds it to the queue. The consumer's
+     auto-merge-deps.yml approves the pull request and may merge it first;
+     its gate gives up after 15 minutes, and the checks of many pull requests
+     opened at once wait longer than that for runners. When the open sync pull
+     request already carries the change, the script goes straight to step 5,
+     so a later run lands a pull request an earlier run left open.
+
+The script exits non-zero when the pull request does not land: a check
+failed, a review asks for changes, nothing changed within SYNC_WAIT_MINUTES
+(default 60), or GitHub did not merge or enqueue it.
 
 A pull request from a fork whose branch has the same name is never taken as
 the sync pull request. When the checkout has no change and a sync branch
@@ -38,18 +49,28 @@ import os
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 TEMPLATES = {"skill", "go-app", "go-lib", "php-module", "typo3-extension"}
 BOT_LOGIN = "netresearch-project-bot[bot]"
 REPO_RE = re.compile(r"[A-Za-z0-9-]+/[A-Za-z0-9._-]+")
+WAIT_MINUTES = float(os.environ.get("SYNC_WAIT_MINUTES", "60"))
+POLL_SECONDS = float(os.environ.get("SYNC_POLL_SECONDS", "30"))
+# gh pr view has no isInMergeQueue field.
+STATE_QUERY = (
+    "query($owner: String!, $name: String!, $number: Int!) {"
+    " repository(owner: $owner, name: $name) { pullRequest(number: $number) {"
+    " state isInMergeQueue reviewDecision autoMergeRequest { enabledAt }"
+    " commits(last: 1) { nodes { commit { statusCheckRollup { state } } } } } } }"
+)
 
 TITLE = "ci: sync with lufox-digital/.github templates/{template}"
 BODY = (
     "Opened by the scheduled template sync of lufox-digital/.github "
     "(.github/workflows/template-sync.yml). It brings the files the "
     "{template} template governs back in line with templates/{template}/.github/ "
-    "and merges by itself once the required checks pass.\n\n"
+    "The repository's auto-merge workflow approves it and merges it once its checks pass.\n\n"
     "To keep a file different from the template, add its path to "
     "intentional-drift in .github/template.yaml; the next sync then leaves it alone."
 )
@@ -179,7 +200,7 @@ def main(argv: list[str]) -> int:
         print(f"  {p}")
     if exists and branch_files == wanted_files(changes, checkout) and prs:
         print(f"[{repo}] {prs[0]['url']} already carries this change")
-        return 0
+        return 0 if dry_run else land(repo, prs[0]["number"], prs[0]["url"])
     if dry_run:
         print(f"[{repo}] dry run: nothing committed")
         return 0
@@ -206,16 +227,60 @@ def main(argv: list[str]) -> int:
     url = gh("pr", "create", "-R", repo, "--head", branch, "--base", base,
              "--title", TITLE.format(template=template),
              "--body", BODY.format(template=template)).strip().splitlines()[-1]
-    pr = json.loads(gh("pr", "view", url, "--json", "number,url,id"))
-    print(f"[{repo}] opened {pr['url']}")
+    print(f"[{repo}] opened {url}")
+    return land(repo, int(url.rstrip("/").rsplit("/", 1)[1]), url)
 
-    graphql(
-        "mutation($id: ID!) { enablePullRequestAutoMerge("
-        "input: {pullRequestId: $id, mergeMethod: MERGE}) { clientMutationId } }",
-        {"id": pr["id"]},
-    )
-    print(f"[{repo}] auto-merge enabled for {pr['url']}")
-    return 0
+
+def pr_state(repo: str, number: int) -> dict:
+    owner, name = repo.split("/")
+    return graphql(STATE_QUERY, {"owner": owner, "name": name, "number": number}
+                   )["repository"]["pullRequest"]
+
+
+def land(repo: str, number: int, url: str) -> int:
+    """Wait for the checks and the approval, then merge or enqueue the pull request."""
+    deadline = time.monotonic() + WAIT_MINUTES * 60
+    while True:
+        s = pr_state(repo, number)
+        nodes = s["commits"]["nodes"]
+        rollup = (nodes[0]["commit"]["statusCheckRollup"] or {}).get("state") if nodes else None
+        if s["state"] == "MERGED" or s["isInMergeQueue"]:
+            print(f"[{repo}] {url} {'merged' if s['state'] == 'MERGED' else 'is in the merge queue'}")
+            return 0
+        if s["state"] == "CLOSED":
+            print(f"[{repo}] {url} was closed", file=sys.stderr)
+            return 1
+        if rollup in ("FAILURE", "ERROR"):
+            print(f"[{repo}] {url}: a check failed; left open", file=sys.stderr)
+            return 1
+        if s["reviewDecision"] == "CHANGES_REQUESTED":
+            print(f"[{repo}] {url}: a review asks for changes; left open", file=sys.stderr)
+            return 1
+        if rollup == "SUCCESS" and s["reviewDecision"] in (None, "APPROVED"):
+            break
+        if time.monotonic() >= deadline:
+            print(f"[{repo}] {url}: checks {rollup or 'not reported'}, review "
+                  f"{s['reviewDecision'] or 'none'} after {WAIT_MINUTES:g} minutes; left open",
+                  file=sys.stderr)
+            return 1
+        time.sleep(POLL_SECONDS)
+
+    gh("pr", "merge", url, "-R", repo, "--merge")
+    # gh pr merge also exits 0 when GitHub only armed auto-merge, for example
+    # because an unresolved conversation holds the pull request, and on a
+    # merge-queue branch such a request never becomes a queue entry.
+    s = pr_state(repo, number)
+    if s["state"] == "MERGED" or s["isInMergeQueue"]:
+        print(f"[{repo}] {url} {'merged' if s['state'] == 'MERGED' else 'added to the merge queue'}")
+        return 0
+    if s["autoMergeRequest"]:
+        gh("pr", "merge", url, "-R", repo, "--disable-auto")
+        print(f"[{repo}] {url}: GitHub armed auto-merge instead of merging; request "
+              "cleared, left open", file=sys.stderr)
+        return 1
+    print(f"[{repo}] {url}: the merge call succeeded but the pull request is still open",
+          file=sys.stderr)
+    return 1
 
 
 def retire(repo: str, branch: str, prs: list[dict], reason: str) -> None:

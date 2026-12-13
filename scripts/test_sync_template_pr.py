@@ -38,7 +38,17 @@ FAKE_GH = textwrap.dedent('''\
         q = json.loads(stdin)["query"]
         if "createCommitOnBranch" in q:
             out(json.dumps({"data": {"createCommitOnBranch": {"commit": {"oid": "c0ffee", "url": "u"}}}}))
-        out(json.dumps({"data": {"enablePullRequestAutoMerge": {"clientMutationId": None}}}))
+        if "isInMergeQueue" in q:
+            # One state per call from GH_STATES, the last one repeated;
+            # merged when the test names none.
+            states = json.loads(os.environ.get("GH_STATES", '[{"state": "MERGED"}]'))
+            n = len(open(os.environ["GH_LOG"]).read().split("isInMergeQueue")) - 2
+            s = {"state": "OPEN", "isInMergeQueue": False, "reviewDecision": None,
+                 "autoMergeRequest": None, "checks": "SUCCESS", **states[min(n, len(states) - 1)]}
+            rollup = {"state": s.pop("checks")} if s["checks"] else None
+            s["commits"] = {"nodes": [{"commit": {"statusCheckRollup": rollup}}]}
+            out(json.dumps({"data": {"repository": {"pullRequest": s}}}))
+        sys.exit(99)  # any other mutation, enablePullRequestAutoMerge among them
     if args[0] == "api" and args[1] == "-X":
         out("{}")
     if args[0] == "api" and args[-1] == ".default_branch":
@@ -52,6 +62,8 @@ FAKE_GH = textwrap.dedent('''\
     if args[:2] == ["pr", "list"]:
         out(os.environ.get("GH_OPEN_PRS", "[]"))
     if args[:2] == ["pr", "close"]:
+        out("")
+    if args[:2] == ["pr", "merge"]:
         out("")
     if args[:2] == ["pr", "create"]:
         out("https://x/pull/8")
@@ -87,8 +99,11 @@ class Base(unittest.TestCase):
         (bin_dir / "gh").write_text(FAKE_GH)
         (bin_dir / "gh").chmod(0o755)
         self.log = self.tmp / "gh.log"
+        # A short deadline, so a waiting loop that misses its stop condition
+        # ends in the timeout branch instead of hanging the suite.
         self.env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}",
-                    "GH_LOG": str(self.log)}
+                    "GH_LOG": str(self.log), "SYNC_POLL_SECONDS": "0",
+                    "SYNC_WAIT_MINUTES": "0.02"}
 
     def _run_script(self, *extra: str, **env: str) -> subprocess.CompletedProcess:
         return subprocess.run(
@@ -143,7 +158,7 @@ FORK_PR = {"number": 9, "url": "https://x/pull/9", "id": "PR_9",
 
 def is_write(call: dict) -> bool:
     a = call["args"]
-    return (a[:2] == ["api", "-X"] or a[:2] in (["pr", "create"], ["pr", "close"])
+    return (a[:2] == ["api", "-X"] or a[:2] in (["pr", "create"], ["pr", "close"], ["pr", "merge"])
             or (a[:2] == ["api", "graphql"] and "mutation" in (call["stdin"] or "")))
 
 
@@ -189,7 +204,7 @@ class MainTest(Base):
         self.assertIn(".github/labeler.yml", r.stdout)
         self.assertEqual(self.writes(), [])
 
-    def test_new_branch_new_pr_auto_merge(self) -> None:
+    def test_new_branch_new_pr_without_merging(self) -> None:
         self.change_labeler()
         r = self._run_script()
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -204,9 +219,8 @@ class MainTest(Base):
         self.assertEqual(inp["expectedHeadOid"], "basesha")
         self.assertEqual([a["path"] for a in inp["fileChanges"]["additions"]],
                          [".github/labeler.yml"])
-        merge = [json.loads(c["stdin"]) for c in calls
-                 if c["stdin"] and "enablePullRequestAutoMerge" in c["stdin"]]
-        self.assertEqual([m["variables"]["id"] for m in merge], ["PR_8"])
+        self.assertEqual([c["args"][:2] for c in self.writes()][-1], ["pr", "create"])
+        self.assertIn("opened https://x/pull/8", r.stdout)
 
     def test_outdated_bot_branch_is_replaced(self) -> None:
         self.change_labeler()
@@ -241,9 +255,88 @@ class MainTest(Base):
         r = self._run_script()
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertFalse(any(c["args"][:2] == ["pr", "close"] for c in self.writes()))
-        merge = [json.loads(c["stdin"]) for c in self._calls()
-                 if c["stdin"] and "enablePullRequestAutoMerge" in c["stdin"]]
-        self.assertEqual([m["variables"]["id"] for m in merge], ["PR_8"])
+        self.assertFalse(any("pull/9" in " ".join(c["args"]) for c in self.writes()))
+        self.assertTrue(any(c["args"][:2] == ["pr", "create"] for c in self.writes()))
+
+    def merge_calls(self) -> list[list[str]]:
+        return [c["args"] for c in self.writes() if c["args"][:2] == ["pr", "merge"]]
+
+    def state_reads(self) -> int:
+        return sum(1 for c in self._calls() if "isInMergeQueue" in (c["stdin"] or ""))
+
+    def test_waits_for_checks_and_approval_then_enqueues(self) -> None:
+        self.change_labeler()
+        states = [{"checks": None}, {"checks": "PENDING"},
+                  {"reviewDecision": "REVIEW_REQUIRED"}, {"reviewDecision": "APPROVED"},
+                  {"isInMergeQueue": True}]
+        r = self._run_script(GH_STATES=json.dumps(states), SYNC_POLL_SECONDS="0")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.merge_calls(),
+                         [["pr", "merge", "https://x/pull/8", "-R", "lufox-digital/demo-skill",
+                           "--merge"]])
+        self.assertEqual(self.state_reads(), 5)
+        self.assertIn("added to the merge queue", r.stdout)
+
+    def test_pull_request_already_queued_by_auto_merge_deps_is_not_merged_again(self) -> None:
+        self.change_labeler()
+        r = self._run_script(GH_STATES=json.dumps([{"isInMergeQueue": True}]),
+                             SYNC_POLL_SECONDS="0")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.merge_calls(), [])
+
+    def test_open_pull_request_carrying_the_change_is_landed(self) -> None:
+        # The case a scheduled run repeats: an earlier run left the pull request open.
+        self.branch(self.change_labeler())
+        r = self._run_script(GH_STATES=json.dumps([{}, {"state": "MERGED"}]),
+                             SYNC_POLL_SECONDS="0")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual([c[:3] for c in self.merge_calls()],
+                         [["pr", "merge", "https://x/pull/7"]])
+        self.assertFalse(any(c["args"][:2] in (["pr", "create"], ["pr", "close"])
+                             for c in self.writes()))
+
+    def test_dry_run_does_not_land_an_open_pull_request(self) -> None:
+        self.branch(self.change_labeler())
+        r = self._run_script("--dry-run", GH_STATES=json.dumps([{}]), SYNC_POLL_SECONDS="0")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.writes(), [])
+
+    def test_failed_check_leaves_the_pull_request_open(self) -> None:
+        self.change_labeler()
+        r = self._run_script(GH_STATES=json.dumps([{"checks": "PENDING"}, {"checks": "FAILURE"}]),
+                             SYNC_POLL_SECONDS="0")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("a check failed", r.stderr)
+        self.assertEqual(self.merge_calls(), [])
+
+    def test_requested_changes_leave_the_pull_request_open(self) -> None:
+        self.change_labeler()
+        r = self._run_script(GH_STATES=json.dumps([{"reviewDecision": "CHANGES_REQUESTED"}]),
+                             SYNC_POLL_SECONDS="0")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("asks for changes", r.stderr)
+        self.assertEqual(self.merge_calls(), [])
+
+    def test_missing_approval_times_out_without_merging(self) -> None:
+        self.change_labeler()
+        r = self._run_script(GH_STATES=json.dumps([{"reviewDecision": "REVIEW_REQUIRED"}]),
+                             SYNC_POLL_SECONDS="0", SYNC_WAIT_MINUTES="0")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("REVIEW_REQUIRED after 0 minutes", r.stderr)
+        self.assertEqual(self.merge_calls(), [])
+
+    def test_armed_instead_of_merged_is_cleared_and_reported(self) -> None:
+        self.change_labeler()
+        states = [{}, {"autoMergeRequest": {"enabledAt": "t"}}]
+        r = self._run_script(GH_STATES=json.dumps(states), SYNC_POLL_SECONDS="0")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual([c[-1] for c in self.merge_calls()], ["--merge", "--disable-auto"])
+
+    def test_still_open_after_the_merge_call_is_reported(self) -> None:
+        self.change_labeler()
+        r = self._run_script(GH_STATES=json.dumps([{}]), SYNC_POLL_SECONDS="0")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("still open", r.stderr)
 
     def test_in_sync_closes_an_outdated_sync_pr(self) -> None:
         self.branch([{"filename": ".github/labeler.yml", "status": "modified", "sha": "abc"}])
