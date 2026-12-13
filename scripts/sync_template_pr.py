@@ -16,12 +16,12 @@ what changed there (git status), refuses any change outside .github/, and:
   3. commits the changed files to it with the GraphQL createCommitOnBranch
      mutation, so GitHub signs the commit,
   4. opens a pull request for the branch,
-  5. waits until its checks pass and, where the branch requires one, it is
-     approved, then merges it, which on a branch with a merge queue adds it
-     to the queue. The consumer's
-     auto-merge-deps.yml approves the pull request and may merge it first;
-     its gate gives up after 15 minutes, and the checks of many pull requests
-     opened at once wait longer than that for runners. When the open sync pull
+  5. waits until its checks pass and the consumer's auto-merge-deps.yml has
+     approved the commit it pushed, then merges it, which on a branch with a
+     merge queue adds it to the queue. auto-merge-deps.yml only approves a
+     sync pull request and never merges it; its gate gives up after 15
+     minutes, and the checks of many pull requests opened at once wait longer
+     than that for runners. When the open sync pull
      request already carries the change, the script goes straight to step 5,
      so a later run lands a pull request an earlier run left open.
 
@@ -67,6 +67,7 @@ STATE_QUERY = (
     "query($owner: String!, $name: String!, $number: Int!) {"
     " repository(owner: $owner, name: $name) { pullRequest(number: $number) {"
     " state headRefOid isInMergeQueue reviewDecision autoMergeRequest { enabledAt }"
+    " latestReviews(first: 20) { nodes { state commit { oid } } }"
     " labels(first: 50) { nodes { name } }"
     # totalCount counts every timeline item whatever itemTypes says;
     # filteredCount counts the ones itemTypes selects.
@@ -309,10 +310,16 @@ def land(repo: str, number: int, url: str, head: str) -> int:
         if s["reviewDecision"] == "CHANGES_REQUESTED":
             print(f"[{repo}] {url}: a review asks for changes; left open", file=sys.stderr)
             return 1
-        if rollup == "SUCCESS" and s["reviewDecision"] in (None, "APPROVED"):
+        # The auto-merge workflow approves the pull request from a run of the
+        # push that started the CI runs. Before that approval a fast status
+        # alone can make the rollup SUCCESS while the CI runs do not exist yet.
+        approved = any(r["state"] == "APPROVED" and (r["commit"] or {}).get("oid") == head
+                       for r in s["latestReviews"]["nodes"])
+        if rollup == "SUCCESS" and approved and s["reviewDecision"] in (None, "APPROVED"):
             break
         if time.monotonic() >= deadline:
-            print(f"[{repo}] {url}: checks {rollup or 'not reported'}, review "
+            print(f"[{repo}] {url}: checks {rollup or 'not reported'}, "
+                  f"{'approved' if approved else f'no approval of {head}'}, review "
                   f"{s['reviewDecision'] or 'none'} after {WAIT_MINUTES:g} minutes; left open",
                   file=sys.stderr)
             return 1
