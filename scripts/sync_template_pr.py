@@ -16,8 +16,9 @@ what changed there (git status), refuses any change outside .github/, and:
   3. commits the changed files to it with the GraphQL createCommitOnBranch
      mutation, so GitHub signs the commit,
   4. opens a pull request for the branch,
-  5. waits until its checks pass and it is approved, then merges it, which on
-     a branch with a merge queue adds it to the queue. The consumer's
+  5. waits until its checks pass and, where the branch requires one, it is
+     approved, then merges it, which on a branch with a merge queue adds it
+     to the queue. The consumer's
      auto-merge-deps.yml approves the pull request and may merge it first;
      its gate gives up after 15 minutes, and the checks of many pull requests
      opened at once wait longer than that for runners. When the open sync pull
@@ -25,8 +26,10 @@ what changed there (git status), refuses any change outside .github/, and:
      so a later run lands a pull request an earlier run left open.
 
 The script exits non-zero when the pull request does not land: a check
-failed, a review asks for changes, nothing changed within SYNC_WAIT_MINUTES
-(default 60), or GitHub did not merge or enqueue it.
+failed, a review asks for changes, a deps-no-automerge or deps-major label
+holds it, the merge queue removed it before, nothing changed within
+SYNC_WAIT_MINUTES (default 50, because the app token lasts an hour), or GitHub
+did not merge or enqueue it.
 
 A pull request from a fork whose branch has the same name is never taken as
 the sync pull request. When the checkout has no change and a sync branch
@@ -55,13 +58,17 @@ from pathlib import Path
 TEMPLATES = {"skill", "go-app", "go-lib", "php-module", "typo3-extension"}
 BOT_LOGIN = "netresearch-project-bot[bot]"
 REPO_RE = re.compile(r"[A-Za-z0-9-]+/[A-Za-z0-9._-]+")
-WAIT_MINUTES = float(os.environ.get("SYNC_WAIT_MINUTES", "60"))
+# The app token of template-sync.yml expires one hour after it is minted.
+WAIT_MINUTES = float(os.environ.get("SYNC_WAIT_MINUTES", "50"))
+HOLD_LABELS = {"deps-no-automerge", "deps-major"}
 POLL_SECONDS = float(os.environ.get("SYNC_POLL_SECONDS", "30"))
 # gh pr view has no isInMergeQueue field.
 STATE_QUERY = (
     "query($owner: String!, $name: String!, $number: Int!) {"
     " repository(owner: $owner, name: $name) { pullRequest(number: $number) {"
     " state headRefOid isInMergeQueue reviewDecision autoMergeRequest { enabledAt }"
+    " labels(first: 50) { nodes { name } }"
+    " timelineItems(itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT]) { totalCount }"
     " commits(last: 1) { nodes { commit { statusCheckRollup { state } } } } } } }"
 )
 
@@ -249,7 +256,17 @@ def land(repo: str, number: int, url: str, head: str) -> int:
     """
     deadline = time.monotonic() + WAIT_MINUTES * 60
     while True:
-        s = pr_state(repo, number)
+        try:
+            s = pr_state(repo, number)
+        except SystemExit as e:
+            # A failed read says nothing about the pull request; read again.
+            if time.monotonic() >= deadline:
+                print(f"[{repo}] {url}: could not read its state: {e}; left open",
+                      file=sys.stderr)
+                return 1
+            print(f"[{repo}] could not read {url}, retrying: {e}", file=sys.stderr)
+            time.sleep(POLL_SECONDS)
+            continue
         nodes = s["commits"]["nodes"]
         rollup = (nodes[0]["commit"]["statusCheckRollup"] or {}).get("state") if nodes else None
         if s["state"] == "MERGED" or s["isInMergeQueue"]:
@@ -257,6 +274,18 @@ def land(repo: str, number: int, url: str, head: str) -> int:
             return 0
         if s["state"] == "CLOSED":
             print(f"[{repo}] {url} was closed", file=sys.stderr)
+            return 1
+        held = HOLD_LABELS & {n["name"] for n in s["labels"]["nodes"]}
+        if held:
+            print(f"[{repo}] {url}: held by label {', '.join(sorted(held))}; left open",
+                  file=sys.stderr)
+            return 1
+        if s["timelineItems"]["totalCount"]:
+            # Enqueued by an earlier run and dropped, typically by a failed
+            # merge_group check. Enqueueing again would report success weekly
+            # while the pull request never lands.
+            print(f"[{repo}] {url}: the merge queue removed it before; left open",
+                  file=sys.stderr)
             return 1
         if s["headRefOid"] != head:
             print(f"[{repo}] {url}: the branch moved to {s['headRefOid']}, not the commit "

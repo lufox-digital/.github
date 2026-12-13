@@ -5,7 +5,7 @@
 # scripts/sync_template_pr.py commits the change through the API to branch
 # sync/template-<template> and opens a pull request (or reuses the open one).
 # The consumer's auto-merge-deps.yml approves it. The sync job then waits up
-# to 60 minutes for its checks and merges it, which on a branch with a merge
+# to 50 minutes (the app token lasts an hour) for its checks and merges it, which on a branch with a merge
 # queue adds it to the queue. It waits itself because auto-merge-deps.yml
 # gives up after 15 minutes, and the checks of pull requests opened in one run
 # wait longer than that for free-plan runners (27 minutes in the median for
@@ -100,8 +100,8 @@ jobs:
     name: Sync consumer
     needs: discover
     runs-on: ubuntu-latest
-    # sync_template_pr.py waits up to 60 minutes for the pull request.
-    timeout-minutes: 75
+    # sync_template_pr.py waits up to 50 minutes for the pull request.
+    timeout-minutes: 65
     permissions:
       contents: read
     strategy:

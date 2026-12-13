@@ -43,8 +43,14 @@ FAKE_GH = textwrap.dedent('''\
             # merged when the test names none.
             states = json.loads(os.environ.get("GH_STATES", '[{"state": "MERGED"}]'))
             n = len(open(os.environ["GH_LOG"]).read().split("isInMergeQueue")) - 2
+            if os.environ.get("GH_STATE_FAILS_AT") in (str(n), "all"):
+                print("HTTP 502", file=sys.stderr)
+                sys.exit(1)
             s = {"state": "OPEN", "headRefOid": "c0ffee", "isInMergeQueue": False, "reviewDecision": None,
-                 "autoMergeRequest": None, "checks": "SUCCESS", **states[min(n, len(states) - 1)]}
+                 "autoMergeRequest": None, "checks": "SUCCESS", "labels": [], "dequeued": 0,
+                 **states[min(n, len(states) - 1)]}
+            s["labels"] = {"nodes": [{"name": x} for x in s["labels"]]}
+            s["timelineItems"] = {"totalCount": s.pop("dequeued")}
             rollup = {"state": s.pop("checks")} if s["checks"] else None
             s["commits"] = {"nodes": [{"commit": {"statusCheckRollup": rollup}}]}
             out(json.dumps({"data": {"repository": {"pullRequest": s}}}))
@@ -340,6 +346,48 @@ class MainTest(Base):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("moved to pushed-by-someone", r.stderr)
         self.assertEqual(self.merge_calls(), [])
+
+    def test_hold_label_stops_the_merge(self) -> None:
+        self.change_labeler()
+        r = self._run_script(GH_STATES=json.dumps([{"labels": ["deps-no-automerge"]}]))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("held by label deps-no-automerge", r.stderr)
+        self.assertEqual(self.merge_calls(), [])
+
+    def test_pull_request_the_queue_removed_before_is_not_enqueued_again(self) -> None:
+        self.branch(self.change_labeler())
+        r = self._run_script(GH_STATES=json.dumps([{"dequeued": 1}]))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("removed it before", r.stderr)
+        self.assertEqual(self.merge_calls(), [])
+
+    def test_failed_state_read_is_retried(self) -> None:
+        self.change_labeler()
+        r = self._run_script(GH_STATES=json.dumps([{}, {}, {"isInMergeQueue": True}]),
+                             GH_STATE_FAILS_AT="0")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("retrying", r.stderr)
+
+    def test_state_that_stays_unreadable_ends_at_the_deadline(self) -> None:
+        self.change_labeler()
+        r = self._run_script(GH_STATE_FAILS_AT="all")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("could not read its state", r.stderr)
+        self.assertEqual(self.merge_calls(), [])
+
+    def test_closed_pull_request_is_not_merged(self) -> None:
+        self.change_labeler()
+        r = self._run_script(GH_STATES=json.dumps([{"state": "CLOSED"}]))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("was closed", r.stderr)
+        self.assertEqual(self.merge_calls(), [])
+
+    def test_error_rollup_stops_without_waiting(self) -> None:
+        self.change_labeler()
+        r = self._run_script(GH_STATES=json.dumps([{"checks": "ERROR"}]),
+                             SYNC_WAIT_MINUTES="0.05")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("a check failed", r.stderr)
 
     def test_still_open_after_the_merge_call_is_reported(self) -> None:
         self.change_labeler()
