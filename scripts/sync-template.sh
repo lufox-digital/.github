@@ -4,6 +4,7 @@
 # Usage:
 #   scripts/sync-template.sh <template> <owner/repo> [--pr|--no-pr] [--branch <name>]
 #                            [--draft|--no-draft] [--trailer "<Key: Value>"]...
+#   scripts/sync-template.sh <template> <owner/repo> --apply-to <checkout>
 #
 # Templates: go-app | go-lib | typo3-extension | skill | php-module
 #
@@ -18,6 +19,11 @@
 #   5. Pushes the branch and opens a PR via gh (default; --no-pr to skip).
 #      The PR is opened as a draft unless --no-draft is given.
 #
+# --apply-to <checkout> does step 3 only, in an existing checkout of
+# <owner/repo>: no clone, branch, commit, push or PR. It prints the changed
+# files (git status --porcelain). The scheduled template-sync workflow uses it
+# and commits through the API with scripts/sync_template_pr.py.
+#
 # Requires: git, gh, bash 4+, ssh access to the target repo.
 
 set -euo pipefail
@@ -30,6 +36,7 @@ MODE="pr"
 BRANCH=""
 DRAFT=1
 TRAILERS=()
+APPLY_TO=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --pr) MODE="pr"; shift ;;
@@ -37,6 +44,7 @@ while [ $# -gt 0 ]; do
     --branch) BRANCH="$2"; shift 2 ;;
     --draft) DRAFT=1; shift ;;
     --no-draft) DRAFT=0; shift ;;
+    --apply-to) APPLY_TO="${2:?--apply-to needs a directory}"; shift 2 ;;
     --trailer)
       case "${2:-}" in
         *:\ ?*) TRAILERS+=("$2"); shift 2 ;;
@@ -62,38 +70,42 @@ if [ ! -d "$TEMPLATE_DIR" ]; then
   exit 1
 fi
 
-BRANCH_WAS_SUPPLIED=0
-if [ -n "$BRANCH" ]; then
-  BRANCH_WAS_SUPPLIED=1
+if [[ -n "$APPLY_TO" ]]; then
+  cd "$APPLY_TO"
 else
-  BRANCH="sync/template-${TEMPLATE}-$(date +%Y%m%d-%H%M%S)"
-fi
-
-WORKTREE=$(mktemp -d -t sync-template-XXXXXX)
-trap 'rm -rf "$WORKTREE"' EXIT
-
-echo "[$TARGET] cloning…"
-git clone --quiet "git@github.com:${TARGET}.git" "$WORKTREE/consumer"
-cd "$WORKTREE/consumer"
-
-DEFAULT_BRANCH=$(gh api "repos/${TARGET}" --jq '.default_branch')
-git checkout "$DEFAULT_BRANCH" --quiet
-git pull --quiet
-
-# Handle pre-existing remote branch. For auto-generated branch names
-# (no --branch flag), we can safely delete because the timestamp suffix
-# makes collisions self-inflicted. For user-supplied names, refuse to
-# destroy — the user may have in-flight work on that branch.
-if git ls-remote --exit-code --heads origin "$BRANCH" >/dev/null 2>&1; then
-  if [ "$BRANCH_WAS_SUPPLIED" = "1" ]; then
-    echo "::error::Branch '$BRANCH' already exists on origin. Delete it manually or use a different --branch name; refusing to overwrite user-supplied ref." >&2
-    exit 1
+  BRANCH_WAS_SUPPLIED=0
+  if [ -n "$BRANCH" ]; then
+    BRANCH_WAS_SUPPLIED=1
+  else
+    BRANCH="sync/template-${TEMPLATE}-$(date +%Y%m%d-%H%M%S)"
   fi
-  echo "note: deleting stale auto-generated branch '$BRANCH' from origin."
-  git push origin --delete "$BRANCH" >/dev/null 2>&1 || true
-fi
 
-git checkout -b "$BRANCH" --quiet
+  WORKTREE=$(mktemp -d -t sync-template-XXXXXX)
+  trap 'rm -rf "$WORKTREE"' EXIT
+
+  echo "[$TARGET] cloning…"
+  git clone --quiet "git@github.com:${TARGET}.git" "$WORKTREE/consumer"
+  cd "$WORKTREE/consumer"
+
+  DEFAULT_BRANCH=$(gh api "repos/${TARGET}" --jq '.default_branch')
+  git checkout "$DEFAULT_BRANCH" --quiet
+  git pull --quiet
+
+  # Handle pre-existing remote branch. For auto-generated branch names
+  # (no --branch flag), we can safely delete because the timestamp suffix
+  # makes collisions self-inflicted. For user-supplied names, refuse to
+  # destroy — the user may have in-flight work on that branch.
+  if git ls-remote --exit-code --heads origin "$BRANCH" >/dev/null 2>&1; then
+    if [ "$BRANCH_WAS_SUPPLIED" = "1" ]; then
+      echo "::error::Branch '$BRANCH' already exists on origin. Delete it manually or use a different --branch name; refusing to overwrite user-supplied ref." >&2
+      exit 1
+    fi
+    echo "note: deleting stale auto-generated branch '$BRANCH' from origin."
+    git push origin --delete "$BRANCH" >/dev/null 2>&1 || true
+  fi
+
+  git checkout -b "$BRANCH" --quiet
+fi
 
 # Copy every file from the template's .github/ tree into the consumer,
 # except files the consumer has explicitly flagged as intentional-drift.
@@ -118,7 +130,11 @@ fi
 DRIFT_PATHS=()
 if [ -f .github/template.yaml ]; then
   DRIFT_ERR_FILE=$(mktemp)
-  if ! DRIFT_OUT=$(python3 - .github/template.yaml 2>"$DRIFT_ERR_FILE" <<'PY'
+  # Python puts the current directory first on the module path. Run it from
+  # this script's directory, so a yaml.py in the consumer checkout is never
+  # imported in place of PyYAML.
+  CONSUMER_DIR=$PWD
+  if ! DRIFT_OUT=$(cd "$SCRIPT_DIR" && python3 - "$CONSUMER_DIR/.github/template.yaml" 2>"$DRIFT_ERR_FILE" <<'PY'
 import sys
 try:
     import yaml
@@ -182,6 +198,11 @@ fi
 if [ -n "$EXISTING_TEMPLATE_YAML" ]; then
   printf "%s\n" "$EXISTING_TEMPLATE_YAML" > .github/template.yaml
   echo "note: preserved existing .github/template.yaml (intentional-drift state)."
+fi
+
+if [[ -n "$APPLY_TO" ]]; then
+  git status --porcelain
+  exit 0
 fi
 
 # `git diff` only notices tracked-file changes; new files brought in

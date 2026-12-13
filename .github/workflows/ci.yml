@@ -39,8 +39,12 @@ jobs:
 
       - name: Check gate of auto-merge-deps.yml against recorded check lists
         run: python3 -m unittest discover -s scripts -p 'test_auto_merge_deps_checks.py' -v
+      - name: Check which pull requests auto-merge-deps.yml approves and merges
+        run: python3 -m unittest discover -s scripts -p 'test_auto_merge_deps_gate.py' -v
       - name: Check which scheduled workflows scheduled-failing reports
         run: python3 -m unittest discover -s scripts -p 'test_scheduled_failing.py' -v
+      - name: Check the API commit and pull request of the template sync
+        run: python3 -m unittest discover -s scripts -p 'test_sync_template_pr.py' -v
 
       - name: Install the hash-pinned YAML test runtime
         run: >-

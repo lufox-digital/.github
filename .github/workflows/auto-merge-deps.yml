@@ -14,7 +14,9 @@ on:
           When true, only auto-merge safe updates (semver minor/patch for
           Dependabot, or Docker non-major bumps). Majors are approved but
           left for a human to merge. Renovate is always trusted — its own
-          config (renovate.json) decides what it opens.
+          config (renovate.json) decides what it opens. A template-sync pull
+          request is only approved here; the sync job that opened it merges
+          it.
         type: boolean
         default: false
       merge-strategy:
@@ -93,11 +95,22 @@ jobs:
     # human reopen, approve and merge commits nobody reviewed. zizmor's
     # bot-conditions audit flags any github.actor comparison because the
     # actor alone is spoofable; here it only narrows the author check.
+    #
+    # The third bot is the org App netresearch-project-bot, which opens the
+    # template-sync pull requests (template-sync.yml in lufox-digital/.github).
+    # The App opens other pull requests too, translation updates among them,
+    # so only its sync/template-* branches qualify, and only from the
+    # repository itself. Such a pull request is approved here and never
+    # merged: the sync job merges it after reading its labels and head again.
     if: >- # zizmor: ignore[bot-conditions] -- in addition to the author check
-      (github.event.pull_request.user.login == 'dependabot[bot]' ||
-       github.event.pull_request.user.login == 'renovate[bot]') &&
-      (github.actor == 'dependabot[bot]' ||
-       github.actor == 'renovate[bot]') &&
+      (((github.event.pull_request.user.login == 'dependabot[bot]' ||
+         github.event.pull_request.user.login == 'renovate[bot]') &&
+        (github.actor == 'dependabot[bot]' ||
+         github.actor == 'renovate[bot]')) ||
+       (github.event.pull_request.user.login == 'netresearch-project-bot[bot]' &&
+        github.actor == 'netresearch-project-bot[bot]' &&
+        startsWith(github.event.pull_request.head.ref, 'sync/template-') &&
+        github.event.pull_request.head.repo.full_name == github.repository)) &&
       !contains(github.event.pull_request.labels.*.name, 'deps-no-automerge') &&
       !contains(github.event.pull_request.labels.*.name, 'deps-major')
     permissions:
@@ -166,6 +179,7 @@ jobs:
       # request that looks cleared when nobody has looked at it.
       - name: Enable auto-merge
         if: >-
+          github.event.pull_request.user.login != 'netresearch-project-bot[bot]' &&
           !contains(github.event.pull_request.labels.*.name, 'deps-no-automerge') &&
           !contains(github.event.pull_request.labels.*.name, 'deps-major') &&
           (!inputs.safe-updates-only ||
