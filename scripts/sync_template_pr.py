@@ -68,7 +68,9 @@ STATE_QUERY = (
     " repository(owner: $owner, name: $name) { pullRequest(number: $number) {"
     " state headRefOid isInMergeQueue reviewDecision autoMergeRequest { enabledAt }"
     " labels(first: 50) { nodes { name } }"
-    " timelineItems(itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT]) { totalCount }"
+    # totalCount counts every timeline item whatever itemTypes says;
+    # filteredCount counts the ones itemTypes selects.
+    " timelineItems(itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT]) { filteredCount }"
     " commits(last: 1) { nodes { commit { statusCheckRollup { state } } } } } } }"
 )
 
@@ -137,8 +139,8 @@ def blob_sha(data: bytes) -> str:
     return hashlib.sha1(b"blob %d\0" % len(data) + data, usedforsecurity=False).hexdigest()
 
 
-def wanted_files(changes: dict, checkout: Path) -> set[tuple[str, str]]:
-    """Return (path, blob SHA or "removed") for each change in the checkout."""
+def wanted_files(changes: dict) -> set[tuple[str, str]]:
+    """Return (path, blob SHA or "removed") for each change."""
     out = {(d["path"], "removed") for d in changes.get("deletions", [])}
     for a in changes.get("additions", []):
         out.add((a["path"], blob_sha(base64.b64decode(a["contents"]))))
@@ -208,7 +210,7 @@ def main(argv: list[str]) -> int:
     print(f"[{repo}] {len(paths)} file(s) differ from templates/{template}:")
     for p in paths:
         print(f"  {p}")
-    if exists and branch_head and branch_files == wanted_files(changes, checkout) and prs:
+    if exists and branch_head and branch_files == wanted_files(changes) and prs:
         print(f"[{repo}] {prs[0]['url']} already carries this change")
         return 0 if dry_run else land(repo, prs[0]["number"], prs[0]["url"], branch_head)
     if dry_run:
@@ -280,7 +282,7 @@ def land(repo: str, number: int, url: str, head: str) -> int:
             print(f"[{repo}] {url}: held by label {', '.join(sorted(held))}; left open",
                   file=sys.stderr)
             return 1
-        if s["timelineItems"]["totalCount"]:
+        if s["timelineItems"]["filteredCount"]:
             # Enqueued by an earlier run and dropped, typically by a failed
             # merge_group check. Enqueueing again would report success weekly
             # while the pull request never lands.

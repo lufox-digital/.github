@@ -50,7 +50,10 @@ FAKE_GH = textwrap.dedent('''\
                  "autoMergeRequest": None, "checks": "SUCCESS", "labels": [], "dequeued": 0,
                  **states[min(n, len(states) - 1)]}
             s["labels"] = {"nodes": [{"name": x} for x in s["labels"]]}
-            s["timelineItems"] = {"totalCount": s.pop("dequeued")}
+            # As GitHub answers: totalCount counts every timeline item, also
+            # with an itemTypes filter (11 on lufox-digital/.github#661 with no
+            # removal from the queue, measured 2026-12-13).
+            s["timelineItems"] = {"totalCount": 11, "filteredCount": s.pop("dequeued")}
             rollup = {"state": s.pop("checks")} if s["checks"] else None
             s["commits"] = {"nodes": [{"commit": {"statusCheckRollup": rollup}}]}
             out(json.dumps({"data": {"repository": {"pullRequest": s}}}))
