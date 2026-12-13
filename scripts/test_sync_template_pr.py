@@ -43,7 +43,7 @@ FAKE_GH = textwrap.dedent('''\
             # merged when the test names none.
             states = json.loads(os.environ.get("GH_STATES", '[{"state": "MERGED"}]'))
             n = len(open(os.environ["GH_LOG"]).read().split("isInMergeQueue")) - 2
-            s = {"state": "OPEN", "isInMergeQueue": False, "reviewDecision": None,
+            s = {"state": "OPEN", "headRefOid": "c0ffee", "isInMergeQueue": False, "reviewDecision": None,
                  "autoMergeRequest": None, "checks": "SUCCESS", **states[min(n, len(states) - 1)]}
             rollup = {"state": s.pop("checks")} if s["checks"] else None
             s["commits"] = {"nodes": [{"commit": {"statusCheckRollup": rollup}}]}
@@ -172,7 +172,8 @@ class MainTest(Base):
                prs: tuple[dict, ...] = (OWN_PR,)) -> None:
         self.env["GH_BRANCH_EXISTS"] = "1"
         self.env["GH_OPEN_PRS"] = json.dumps(list(prs))
-        commits = [{"author": {"login": a}, "commit": {"author": {"email": a}}} for a in authors]
+        commits = [{"sha": "c0ffee", "author": {"login": a}, "commit": {"author": {"email": a}}}
+                   for a in authors]
         self.compare.write_text(json.dumps({"commits": commits, "files": files}))
 
     def change_labeler(self) -> list[dict]:
@@ -273,7 +274,7 @@ class MainTest(Base):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.merge_calls(),
                          [["pr", "merge", "https://x/pull/8", "-R", "lufox-digital/demo-skill",
-                           "--merge"]])
+                           "--merge", "--match-head-commit", "c0ffee"]])
         self.assertEqual(self.state_reads(), 5)
         self.assertIn("added to the merge queue", r.stdout)
 
@@ -330,7 +331,15 @@ class MainTest(Base):
         states = [{}, {"autoMergeRequest": {"enabledAt": "t"}}]
         r = self._run_script(GH_STATES=json.dumps(states), SYNC_POLL_SECONDS="0")
         self.assertNotEqual(r.returncode, 0)
-        self.assertEqual([c[-1] for c in self.merge_calls()], ["--merge", "--disable-auto"])
+        self.assertEqual([c[5] for c in self.merge_calls()], ["--merge", "--disable-auto"])
+
+    def test_push_to_the_branch_while_waiting_stops_the_merge(self) -> None:
+        self.change_labeler()
+        r = self._run_script(GH_STATES=json.dumps([{"checks": "PENDING"},
+                                                   {"headRefOid": "pushed-by-someone"}]))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("moved to pushed-by-someone", r.stderr)
+        self.assertEqual(self.merge_calls(), [])
 
     def test_still_open_after_the_merge_call_is_reported(self) -> None:
         self.change_labeler()

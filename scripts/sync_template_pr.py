@@ -61,7 +61,7 @@ POLL_SECONDS = float(os.environ.get("SYNC_POLL_SECONDS", "30"))
 STATE_QUERY = (
     "query($owner: String!, $name: String!, $number: Int!) {"
     " repository(owner: $owner, name: $name) { pullRequest(number: $number) {"
-    " state isInMergeQueue reviewDecision autoMergeRequest { enabledAt }"
+    " state headRefOid isInMergeQueue reviewDecision autoMergeRequest { enabledAt }"
     " commits(last: 1) { nodes { commit { statusCheckRollup { state } } } } } } }"
 )
 
@@ -173,6 +173,7 @@ def main(argv: list[str]) -> int:
         check=False, capture_output=True, text=True).returncode == 0
     prs = own_open_prs(repo, branch) if exists else []
     branch_files: set[tuple[str, str]] = set()
+    branch_head = ""
     if exists:
         cmp = json.loads(gh("api", f"repos/{repo}/compare/{base}...{branch}"))
         foreign = sorted({(c.get("author") or {}).get("login") or c["commit"]["author"]["email"]
@@ -186,6 +187,8 @@ def main(argv: list[str]) -> int:
                              "pull request, or delete the branch, and the next sync replaces it.")
         branch_files = {(f["filename"], "removed" if f["status"] == "removed" else f["sha"])
                         for f in cmp["files"]}
+        # The commit whose authors were just checked; land() merges only this one.
+        branch_head = cmp["commits"][-1]["sha"] if cmp["commits"] else ""
 
     if not paths:
         print(f"[{repo}] in sync with templates/{template}")
@@ -198,9 +201,9 @@ def main(argv: list[str]) -> int:
     print(f"[{repo}] {len(paths)} file(s) differ from templates/{template}:")
     for p in paths:
         print(f"  {p}")
-    if exists and branch_files == wanted_files(changes, checkout) and prs:
+    if exists and branch_head and branch_files == wanted_files(changes, checkout) and prs:
         print(f"[{repo}] {prs[0]['url']} already carries this change")
-        return 0 if dry_run else land(repo, prs[0]["number"], prs[0]["url"])
+        return 0 if dry_run else land(repo, prs[0]["number"], prs[0]["url"], branch_head)
     if dry_run:
         print(f"[{repo}] dry run: nothing committed")
         return 0
@@ -228,7 +231,7 @@ def main(argv: list[str]) -> int:
              "--title", TITLE.format(template=template),
              "--body", BODY.format(template=template)).strip().splitlines()[-1]
     print(f"[{repo}] opened {url}")
-    return land(repo, int(url.rstrip("/").rsplit("/", 1)[1]), url)
+    return land(repo, int(url.rstrip("/").rsplit("/", 1)[1]), url, commit["oid"])
 
 
 def pr_state(repo: str, number: int) -> dict:
@@ -237,8 +240,13 @@ def pr_state(repo: str, number: int) -> dict:
                    )["repository"]["pullRequest"]
 
 
-def land(repo: str, number: int, url: str) -> int:
-    """Wait for the checks and the approval, then merge or enqueue the pull request."""
+def land(repo: str, number: int, url: str, head: str) -> int:
+    """Wait for the checks and the approval, then merge or enqueue the pull request.
+
+    Only commit <head> is merged: it is the commit this run made, or the one
+    whose authors it checked. A commit pushed to the branch while the script
+    waits stops it, so the bot never merges work nobody reviewed.
+    """
     deadline = time.monotonic() + WAIT_MINUTES * 60
     while True:
         s = pr_state(repo, number)
@@ -249,6 +257,10 @@ def land(repo: str, number: int, url: str) -> int:
             return 0
         if s["state"] == "CLOSED":
             print(f"[{repo}] {url} was closed", file=sys.stderr)
+            return 1
+        if s["headRefOid"] != head:
+            print(f"[{repo}] {url}: the branch moved to {s['headRefOid']}, not the commit "
+                  f"{head} this run checked; left open", file=sys.stderr)
             return 1
         if rollup in ("FAILURE", "ERROR"):
             print(f"[{repo}] {url}: a check failed; left open", file=sys.stderr)
@@ -265,7 +277,7 @@ def land(repo: str, number: int, url: str) -> int:
             return 1
         time.sleep(POLL_SECONDS)
 
-    gh("pr", "merge", url, "-R", repo, "--merge")
+    gh("pr", "merge", url, "-R", repo, "--merge", "--match-head-commit", head)
     # gh pr merge also exits 0 when GitHub only armed auto-merge, for example
     # because an unresolved conversation holds the pull request, and on a
     # merge-queue branch such a request never becomes a queue entry.
