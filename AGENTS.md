@@ -49,9 +49,10 @@ template is detected and reconciled by dedicated tooling:
   consumer it runs `sync-template.sh --apply-to` on a checkout, then
   `scripts/sync_template_pr.py` commits the change through the GraphQL API
   (signed by GitHub) to `sync/template-<template>`, opens or reuses the pull
-  request, waits up to 50 minutes for its checks and merges it (on a
-  merge-queue branch: enqueues it). The consumer's `auto-merge-deps.yml`
-  approves sync pull requests of the app and may merge them first. It runs as
+  request, waits up to 50 minutes for its checks and for the approval of the
+  consumer's `auto-merge-deps.yml`, and merges it (on a merge-queue branch:
+  enqueues it). `auto-merge-deps.yml` only approves sync pull requests of the
+  app; it never merges them. It runs as
   the netresearch-project-bot app, which needs Contents, Pull requests and
   Workflows write.
 - **Scope:** templates carry only what every consumer of that template needs.

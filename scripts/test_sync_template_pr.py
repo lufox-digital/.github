@@ -49,7 +49,11 @@ FAKE_GH = textwrap.dedent('''\
                 sys.exit(1)
             s = {"state": "OPEN", "headRefOid": "c0ffee", "isInMergeQueue": False, "reviewDecision": None,
                  "autoMergeRequest": None, "checks": "SUCCESS", "labels": [], "dequeued": 0,
+                 "approvedOn": "c0ffee", "reviewState": "APPROVED",
                  **states[min(n, len(states) - 1)]}
+            approved, review_state = s.pop("approvedOn"), s.pop("reviewState")
+            s["latestReviews"] = {"nodes": [{"state": review_state, "commit": {"oid": approved}}]
+                                  if approved else []}
             s["labels"] = {"nodes": [{"name": x} for x in s["labels"]]}
             # As GitHub answers: totalCount counts every timeline item, also
             # with an itemTypes filter (11 on lufox-digital/.github#661 with no
@@ -373,6 +377,34 @@ class MainTest(Base):
                              GH_STATE_FAILS_AT="0")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("retrying", r.stderr)
+
+    def test_passing_checks_without_an_approval_are_not_merged(self) -> None:
+        # A fast status can make the rollup SUCCESS before the CI runs exist;
+        # the approval of the auto-merge workflow is the floor.
+        self.change_labeler()
+        r = self._run_script(GH_STATES=json.dumps([{"approvedOn": None}]))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("no approval of c0ffee", r.stderr)
+        self.assertEqual(self.merge_calls(), [])
+
+    def test_an_approval_of_an_older_commit_does_not_count(self) -> None:
+        self.change_labeler()
+        r = self._run_script(GH_STATES=json.dumps([{"approvedOn": "0ld"}]))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(self.merge_calls(), [])
+
+    def test_a_comment_review_is_no_approval(self) -> None:
+        self.change_labeler()
+        r = self._run_script(GH_STATES=json.dumps([{"reviewState": "COMMENTED"}]))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("no approval of c0ffee", r.stderr)
+        self.assertEqual(self.merge_calls(), [])
+
+    def test_a_late_approval_is_waited_for(self) -> None:
+        self.change_labeler()
+        r = self._run_script(GH_STATES=json.dumps([{"approvedOn": None}, {}, {"isInMergeQueue": True}]))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual([c[5] for c in self.merge_calls()], ["--merge"])
 
     def test_state_that_stays_unreadable_ends_at_the_deadline(self) -> None:
         self.change_labeler()
