@@ -55,10 +55,12 @@ Plus `.github/dependabot.yml`, `.github/labeler.yml`, `.github/template.yaml` in
 ### Reusable workflow changes
 
 **Extended:**
+
 - `go-check.yml` — new inputs `enable-fuzz` (default `true`), `enable-license-check` (default `true` with MIT/Apache-2.0/BSD-*/ISC/MPL-2.0 allowlist + `license-allowlist-extra`), `enable-smoke-fast-feedback` (default `true`), `coverage-threshold` (default `80.0`).
 - `pr-quality.yml` — new input `auto-approve-maintainers` (default `true`) approving PRs from dependabot/renovate + OWNER/MEMBER/COLLABORATOR.
 
 **New:**
+
 - `ghcr-retention.yml` — ported from ofelia's `cleanup-containers.yml`. Inputs: `package-name`, `release-tag-patterns`, `edge-tag-patterns`, `edge-max-age-days`, `dry-run`.
 - `go-mutation-testing.yml` — ported from ofelia's `mutation.yml`. Inputs: `go-version-file`, `config-path` (default `.gremlins.yaml`), `timeout-minutes`, `diff-only`.
 - `check-template-drift.yml` — compares consumer's `.github/` to `templates/<template>/.github/` on `main`, minus `intentional-drift:` paths in the consumer's `.github/template.yaml`. Exits 1 on any diff that changes the parsed document, except a difference in the pinned commit SHA of the same action that is reachable from the action's own branches or tags, which is reported as a notice.
@@ -66,6 +68,7 @@ Plus `.github/dependabot.yml`, `.github/labeler.yml`, `.github/template.yaml` in
 ### Drift enforcement
 
 Each consuming repo:
+
 - Includes `check-template-drift.yml` caller (part of the template, so self-verifies).
 - Has `.github/template.yaml`:
   ```yaml
@@ -82,6 +85,7 @@ A scheduled `drift-scan.yml` in `netresearch/.github` runs weekly across the fle
 ### Single-build release pipeline
 
 go-app `release.yml` cross-compiles Go binaries **once** and reuses them for two consumers:
+
 1. Published to the GitHub Release page as user-facing artifacts (all 8 targets: `linux-{386,amd64,arm64,armv6,armv7}`, `darwin-{amd64,arm64}`, `windows-amd64`).
 2. Downloaded back into `bin/` by the `container` job, where the Dockerfile's `binary-selector` stage (`COPY bin/<name>-linux-*`) picks the right binary per `TARGETARCH`/`TARGETVARIANT`.
 
