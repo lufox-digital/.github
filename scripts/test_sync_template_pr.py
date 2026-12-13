@@ -92,7 +92,7 @@ class Base(unittest.TestCase):
              str(self.repo), *extra],
             capture_output=True, text=True, env={**self.env, **env}, check=False)
 
-    def calls(self) -> list[dict]:
+    def _calls(self) -> list[dict]:
         if not self.log.exists():
             return []
         return [json.loads(line) for line in self.log.read_text().splitlines()]
@@ -135,20 +135,20 @@ class MainTest(Base):
         r = self._run_script()
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("in sync", r.stdout)
-        self.assertEqual(self.calls(), [])
+        self.assertEqual(self._calls(), [])
 
     def test_dry_run_lists_files_and_makes_no_call(self) -> None:
         (self.repo / ".github" / "labeler.yml").write_text("a: c\n")
         r = self._run_script("--dry-run")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn(".github/labeler.yml", r.stdout)
-        self.assertEqual(self.calls(), [])
+        self.assertEqual(self._calls(), [])
 
     def test_new_branch_new_pr_auto_merge(self) -> None:
         (self.repo / ".github" / "labeler.yml").write_text("a: c\n")
         r = self._run_script()
         self.assertEqual(r.returncode, 0, r.stderr)
-        calls = self.calls()
+        calls = self._calls()
         create_ref = [c for c in calls if c["args"][:3] == ["api", "-X", "POST"]]
         self.assertEqual(len(create_ref), 1)
         self.assertIn("ref=refs/heads/sync/template-skill", create_ref[0]["args"])
@@ -169,7 +169,7 @@ class MainTest(Base):
         (self.repo / ".github" / "labeler.yml").write_text("a: c\n")
         r = self._run_script(GH_BRANCH_EXISTS="1", GH_OPEN_PR="1")
         self.assertEqual(r.returncode, 0, r.stderr)
-        calls = self.calls()
+        calls = self._calls()
         reset = [c for c in calls if c["args"][:3] == ["api", "-X", "PATCH"]]
         self.assertEqual(len(reset), 1)
         self.assertIn("sha=basesha", reset[0]["args"])
@@ -186,7 +186,7 @@ class MainTest(Base):
             capture_output=True, text=True, env=self.env, check=False)
         self.assertEqual(r.returncode, 2)
         self.assertIn("owner/name", r.stderr)
-        self.assertEqual(self.calls(), [])
+        self.assertEqual(self._calls(), [])
 
     def test_unknown_template_is_refused_before_any_call(self) -> None:
         (self.repo / ".github" / "labeler.yml").write_text("a: c\n")
@@ -195,7 +195,7 @@ class MainTest(Base):
             capture_output=True, text=True, env=self.env, check=False)
         self.assertEqual(r.returncode, 2)
         self.assertIn("unknown template", r.stderr)
-        self.assertEqual(self.calls(), [])
+        self.assertEqual(self._calls(), [])
 
     def test_failing_gh_call_exits_non_zero(self) -> None:
         (self.repo / ".github" / "labeler.yml").write_text("a: c\n")
