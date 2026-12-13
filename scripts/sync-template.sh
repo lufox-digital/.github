@@ -130,9 +130,11 @@ fi
 DRIFT_PATHS=()
 if [ -f .github/template.yaml ]; then
   DRIFT_ERR_FILE=$(mktemp)
-  # -P: the current directory is the consumer checkout; without it a yaml.py
-  # there would be imported in place of PyYAML.
-  if ! DRIFT_OUT=$(python3 -P - .github/template.yaml 2>"$DRIFT_ERR_FILE" <<'PY'
+  # Python puts the current directory first on the module path. Run it from
+  # this script's directory, so a yaml.py in the consumer checkout is never
+  # imported in place of PyYAML.
+  CONSUMER_DIR=$PWD
+  if ! DRIFT_OUT=$(cd "$SCRIPT_DIR" && python3 - "$CONSUMER_DIR/.github/template.yaml" 2>"$DRIFT_ERR_FILE" <<'PY'
 import sys
 try:
     import yaml

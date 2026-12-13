@@ -39,16 +39,20 @@ FAKE_GH = textwrap.dedent('''\
         if "createCommitOnBranch" in q:
             out(json.dumps({"data": {"createCommitOnBranch": {"commit": {"oid": "c0ffee", "url": "u"}}}}))
         out(json.dumps({"data": {"enablePullRequestAutoMerge": {"clientMutationId": None}}}))
-    if args[0] == "api" and "--jq" in args and args[-1] == ".default_branch":
+    if args[0] == "api" and args[1] == "-X":
+        out("{}")
+    if args[0] == "api" and args[-1] == ".default_branch":
         out("main")
     if args[0] == "api" and args[1].endswith("/git/ref/heads/main"):
         out("basesha")
     if args[0] == "api" and "/git/ref/heads/sync/" in args[1]:
         sys.exit(0 if os.environ.get("GH_BRANCH_EXISTS") == "1" else 1)
-    if args[0] == "api" and args[1] in ("-X",):
-        out("{}")
+    if args[0] == "api" and "/compare/" in args[1]:
+        out(open(os.environ["GH_COMPARE"]).read())
     if args[:2] == ["pr", "list"]:
-        out(json.dumps([{"number": 7, "url": "https://x/pull/7", "id": "PR_7"}] if os.environ.get("GH_OPEN_PR") == "1" else []))
+        out(os.environ.get("GH_OPEN_PRS", "[]"))
+    if args[:2] == ["pr", "close"]:
+        out("")
     if args[:2] == ["pr", "create"]:
         out("https://x/pull/8")
     if args[:2] == ["pr", "view"]:
@@ -130,22 +134,63 @@ class FileChangesTest(Base):
         self.assertEqual(sync_template_pr.file_changes(self.repo), {})
 
 
+BOT = "netresearch-project-bot[bot]"
+OWN_PR = {"number": 7, "url": "https://x/pull/7", "id": "PR_7",
+          "isCrossRepository": False, "headRepositoryOwner": {"login": "lufox-digital"}}
+FORK_PR = {"number": 9, "url": "https://x/pull/9", "id": "PR_9",
+           "isCrossRepository": True, "headRepositoryOwner": {"login": "stranger"}}
+
+
+def is_write(call: dict) -> bool:
+    a = call["args"]
+    return (a[:2] == ["api", "-X"] or a[:2] in (["pr", "create"], ["pr", "close"])
+            or (a[:2] == ["api", "graphql"] and "mutation" in (call["stdin"] or "")))
+
+
 class MainTest(Base):
-    def test_in_sync_makes_no_call(self) -> None:
+    def setUp(self) -> None:
+        super().setUp()
+        self.compare = self.tmp / "compare.json"
+        self.env["GH_COMPARE"] = str(self.compare)
+
+    def branch(self, files: list[dict], authors: tuple[str, ...] = (BOT,),
+               prs: tuple[dict, ...] = (OWN_PR,)) -> None:
+        self.env["GH_BRANCH_EXISTS"] = "1"
+        self.env["GH_OPEN_PRS"] = json.dumps(list(prs))
+        commits = [{"author": {"login": a}, "commit": {"author": {"email": a}}} for a in authors]
+        self.compare.write_text(json.dumps({"commits": commits, "files": files}))
+
+    def change_labeler(self) -> list[dict]:
+        data = b"a: c\n"
+        (self.repo / ".github" / "labeler.yml").write_bytes(data)
+        return [{"filename": ".github/labeler.yml", "status": "modified",
+                 "sha": sync_template_pr.blob_sha(data)}]
+
+    def writes(self) -> list[dict]:
+        return [c for c in self._calls() if is_write(c)]
+
+    def test_blob_sha_matches_git(self) -> None:
+        f = self.tmp / "b"
+        f.write_bytes(b"a: c\n")
+        out = subprocess.run(["git", "hash-object", str(f)], capture_output=True,
+                             text=True, check=True).stdout.strip()
+        self.assertEqual(sync_template_pr.blob_sha(b"a: c\n"), out)
+
+    def test_in_sync_without_branch_writes_nothing(self) -> None:
         r = self._run_script()
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("in sync", r.stdout)
-        self.assertEqual(self._calls(), [])
+        self.assertEqual(self.writes(), [])
 
-    def test_dry_run_lists_files_and_makes_no_call(self) -> None:
-        (self.repo / ".github" / "labeler.yml").write_text("a: c\n")
+    def test_dry_run_lists_files_and_writes_nothing(self) -> None:
+        self.change_labeler()
         r = self._run_script("--dry-run")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn(".github/labeler.yml", r.stdout)
-        self.assertEqual(self._calls(), [])
+        self.assertEqual(self.writes(), [])
 
     def test_new_branch_new_pr_auto_merge(self) -> None:
-        (self.repo / ".github" / "labeler.yml").write_text("a: c\n")
+        self.change_labeler()
         r = self._run_script()
         self.assertEqual(r.returncode, 0, r.stderr)
         calls = self._calls()
@@ -157,27 +202,62 @@ class MainTest(Base):
         self.assertEqual(len(commit), 1)
         inp = commit[0]["variables"]["input"]
         self.assertEqual(inp["expectedHeadOid"], "basesha")
-        self.assertEqual(inp["branch"]["branchName"], "sync/template-skill")
         self.assertEqual([a["path"] for a in inp["fileChanges"]["additions"]],
                          [".github/labeler.yml"])
-        self.assertTrue(any(c["args"][:2] == ["pr", "create"] for c in calls))
         merge = [json.loads(c["stdin"]) for c in calls
                  if c["stdin"] and "enablePullRequestAutoMerge" in c["stdin"]]
         self.assertEqual([m["variables"]["id"] for m in merge], ["PR_8"])
 
-    def test_existing_branch_is_reset_and_open_pr_reused(self) -> None:
-        (self.repo / ".github" / "labeler.yml").write_text("a: c\n")
-        r = self._run_script(GH_BRANCH_EXISTS="1", GH_OPEN_PR="1")
+    def test_outdated_bot_branch_is_replaced(self) -> None:
+        self.change_labeler()
+        self.branch([{"filename": ".github/other.yml", "status": "added", "sha": "abc"}])
+        r = self._run_script()
         self.assertEqual(r.returncode, 0, r.stderr)
-        calls = self._calls()
-        reset = [c for c in calls if c["args"][:3] == ["api", "-X", "PATCH"]]
-        self.assertEqual(len(reset), 1)
-        self.assertIn("sha=basesha", reset[0]["args"])
-        self.assertIn("force=true", reset[0]["args"])
-        self.assertFalse(any(c["args"][:2] == ["pr", "create"] for c in calls))
-        merge = [json.loads(c["stdin"]) for c in calls
+        writes = [c["args"][:3] for c in self.writes()]
+        self.assertIn(["pr", "close", "https://x/pull/7"], writes)
+        self.assertIn(["api", "-X", "DELETE"], writes)
+        self.assertLess(writes.index(["api", "-X", "DELETE"]), writes.index(["api", "-X", "POST"]))
+        self.assertTrue(any(c["args"][:2] == ["pr", "create"] for c in self.writes()))
+
+    def test_branch_already_carrying_the_change_is_left_alone(self) -> None:
+        self.branch(self.change_labeler())
+        r = self._run_script()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("already carries", r.stdout)
+        self.assertEqual(self.writes(), [])
+
+    def test_branch_with_a_human_commit_is_not_touched(self) -> None:
+        self.change_labeler()
+        self.branch([], authors=(BOT, "maintainer"))
+        r = self._run_script()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("maintainer", r.stderr)
+        self.assertEqual(self.writes(), [])
+
+    def test_fork_pr_with_the_same_branch_name_is_ignored(self) -> None:
+        self.change_labeler()
+        self.branch([{"filename": ".github/other.yml", "status": "added", "sha": "abc"}],
+                    prs=(FORK_PR,))
+        r = self._run_script()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(any(c["args"][:2] == ["pr", "close"] for c in self.writes()))
+        merge = [json.loads(c["stdin"]) for c in self._calls()
                  if c["stdin"] and "enablePullRequestAutoMerge" in c["stdin"]]
-        self.assertEqual([m["variables"]["id"] for m in merge], ["PR_7"])
+        self.assertEqual([m["variables"]["id"] for m in merge], ["PR_8"])
+
+    def test_in_sync_closes_an_outdated_sync_pr(self) -> None:
+        self.branch([{"filename": ".github/labeler.yml", "status": "modified", "sha": "abc"}])
+        r = self._run_script()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        writes = [c["args"][:3] for c in self.writes()]
+        self.assertEqual(writes, [["pr", "close", "https://x/pull/7"], ["api", "-X", "DELETE"]])
+
+    def test_in_sync_dry_run_closes_nothing(self) -> None:
+        self.branch([{"filename": ".github/labeler.yml", "status": "modified", "sha": "abc"}])
+        r = self._run_script("--dry-run")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("would close", r.stdout)
+        self.assertEqual(self.writes(), [])
 
     def test_invalid_repository_is_refused_before_any_call(self) -> None:
         (self.repo / ".github" / "labeler.yml").write_text("a: c\n")

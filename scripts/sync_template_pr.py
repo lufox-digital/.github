@@ -8,17 +8,21 @@ Usage:
 scripts/sync-template.sh --apply-to has copied the template. This script reads
 what changed there (git status), refuses any change outside .github/, and:
 
-  1. points branch sync/template-<template> at the head of the default branch
-     (creating it, or resetting an earlier sync commit),
-  2. commits the changed files to it with the GraphQL createCommitOnBranch
-     mutation, so GitHub signs the commit and the bot author needs no DCO
-     sign-off,
-  3. opens a pull request for the branch, or keeps the open one,
-  4. enables auto-merge, so the pull request merges (through the merge queue
-     where the repository has one) once the required checks pass.
+  1. reads the branch sync/template-<template>. When a commit on it was not
+     made by the sync bot, it stops and changes nothing. When the branch and
+     its open pull request already carry this change, it stops too,
+  2. otherwise closes the open sync pull request, deletes the branch, and
+     creates it again at the head of the default branch,
+  3. commits the changed files to it with the GraphQL createCommitOnBranch
+     mutation, so GitHub signs the commit,
+  4. opens a pull request for the branch and enables auto-merge.
 
-With no change it prints that the repository is in sync and exits 0. With
---dry-run it prints the files it would commit and changes nothing.
+A pull request from a fork whose branch has the same name is never taken as
+the sync pull request. When the checkout has no change and a sync branch
+exists, the script closes its pull request and deletes the branch, so an
+outdated sync cannot merge later.
+
+With --dry-run it prints what it would do and changes nothing.
 
 Needs gh and GH_TOKEN with contents, pull requests and workflows write access
 to <owner/repo>. Workflow files can only be committed with the workflows
@@ -28,13 +32,16 @@ permission; without it step 2 fails and the script exits non-zero.
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
 from pathlib import Path
 
 TEMPLATES = {"skill", "go-app", "go-lib", "php-module", "typo3-extension"}
+BOT_LOGIN = "netresearch-project-bot[bot]"
 REPO_RE = re.compile(r"[A-Za-z0-9-]+/[A-Za-z0-9._-]+")
 
 TITLE = "ci: sync with lufox-digital/.github templates/{template}"
@@ -97,6 +104,28 @@ def graphql(query: str, variables: dict) -> dict:
     return data["data"]
 
 
+def blob_sha(data: bytes) -> str:
+    """Return the git blob SHA of data, as GitHub's compare API reports it."""
+    return hashlib.sha1(b"blob %d\0" % len(data) + data, usedforsecurity=False).hexdigest()
+
+
+def wanted_files(changes: dict, checkout: Path) -> set[tuple[str, str]]:
+    """Return (path, blob SHA or "removed") for each change in the checkout."""
+    out = {(d["path"], "removed") for d in changes.get("deletions", [])}
+    for a in changes.get("additions", []):
+        out.add((a["path"], blob_sha(base64.b64decode(a["contents"]))))
+    return out
+
+
+def own_open_prs(repo: str, branch: str) -> list[dict]:
+    """Open PRs from branch in repo itself; a fork's branch of the same name is not ours."""
+    owner = repo.split("/")[0].lower()
+    prs = json.loads(gh("pr", "list", "-R", repo, "--head", branch, "--state", "open",
+                        "--json", "number,url,id,isCrossRepository,headRepositoryOwner"))
+    return [p for p in prs if not p["isCrossRepository"]
+            and p["headRepositoryOwner"]["login"].lower() == owner]
+
+
 def main(argv: list[str]) -> int:
     args = [a for a in argv if a != "--dry-run"]
     dry_run = len(args) != len(argv)
@@ -111,30 +140,55 @@ def main(argv: list[str]) -> int:
         print(f"unknown template: {template!r}", file=sys.stderr)
         return 2
     branch = f"sync/template-{template}"
+    bot = os.environ.get("SYNC_BOT_LOGIN", BOT_LOGIN)
 
     changes = file_changes(checkout)
     paths = [c["path"] for c in changes.get("additions", []) + changes.get("deletions", [])]
+
+    # Read the state of the sync branch before anything is written.
+    base = gh("api", f"repos/{repo}", "--jq", ".default_branch").strip()
+    exists = subprocess.run(
+        ["gh", "api", f"repos/{repo}/git/ref/heads/{branch}"],
+        check=False, capture_output=True, text=True).returncode == 0
+    prs = own_open_prs(repo, branch) if exists else []
+    branch_files: set[tuple[str, str]] = set()
+    if exists:
+        cmp = json.loads(gh("api", f"repos/{repo}/compare/{base}...{branch}"))
+        foreign = sorted({(c.get("author") or {}).get("login") or c["commit"]["author"]["email"]
+                          for c in cmp["commits"]
+                          if (c.get("author") or {}).get("login") != bot})
+        if foreign:
+            # Someone else pushed to the sync branch, for example a fix for its
+            # CI. Replacing the branch would destroy that work.
+            raise SystemExit(f"[{repo}] {branch} carries commits by {', '.join(foreign)}, "
+                             f"not only by {bot}; leaving it alone. Merge or close its "
+                             "pull request, or delete the branch, and the next sync replaces it.")
+        branch_files = {(f["filename"], "removed" if f["status"] == "removed" else f["sha"])
+                        for f in cmp["files"]}
+
     if not paths:
         print(f"[{repo}] in sync with templates/{template}")
+        if exists:
+            # An older sync pull request would now bring back what the template dropped.
+            print(f"[{repo}] {'would close' if dry_run else 'closing'} the outdated {branch}")
+            if not dry_run:
+                retire(repo, branch, prs, "The repository is in sync with the template now.")
         return 0
     print(f"[{repo}] {len(paths)} file(s) differ from templates/{template}:")
     for p in paths:
         print(f"  {p}")
+    if exists and branch_files == wanted_files(changes, checkout) and prs:
+        print(f"[{repo}] {prs[0]['url']} already carries this change")
+        return 0
     if dry_run:
         print(f"[{repo}] dry run: nothing committed")
         return 0
 
-    base = gh("api", f"repos/{repo}", "--jq", ".default_branch").strip()
-    base_sha = gh("api", f"repos/{repo}/git/ref/heads/{base}", "--jq", ".object.sha").strip()
-    exists = subprocess.run(
-        ["gh", "api", f"repos/{repo}/git/ref/heads/{branch}"],
-        check=False, capture_output=True, text=True).returncode == 0
     if exists:
-        gh("api", "-X", "PATCH", f"repos/{repo}/git/refs/heads/{branch}",
-           "-f", f"sha={base_sha}", "-F", "force=true")
-    else:
-        gh("api", "-X", "POST", f"repos/{repo}/git/refs",
-           "-f", f"ref=refs/heads/{branch}", "-f", f"sha={base_sha}")
+        retire(repo, branch, prs, "Superseded by a newer template sync.")
+    base_sha = gh("api", f"repos/{repo}/git/ref/heads/{base}", "--jq", ".object.sha").strip()
+    gh("api", "-X", "POST", f"repos/{repo}/git/refs",
+       "-f", f"ref=refs/heads/{branch}", "-f", f"sha={base_sha}")
 
     commit = graphql(
         "mutation($input: CreateCommitOnBranchInput!) {"
@@ -149,17 +203,11 @@ def main(argv: list[str]) -> int:
     )["createCommitOnBranch"]["commit"]
     print(f"[{repo}] committed {commit['oid']} to {branch}")
 
-    open_prs = json.loads(gh("pr", "list", "-R", repo, "--head", branch,
-                             "--state", "open", "--json", "number,url,id"))
-    if open_prs:
-        pr = open_prs[0]
-        print(f"[{repo}] updated {pr['url']}")
-    else:
-        url = gh("pr", "create", "-R", repo, "--head", branch, "--base", base,
-                 "--title", TITLE.format(template=template),
-                 "--body", BODY.format(template=template)).strip().splitlines()[-1]
-        pr = json.loads(gh("pr", "view", url, "--json", "number,url,id"))
-        print(f"[{repo}] opened {pr['url']}")
+    url = gh("pr", "create", "-R", repo, "--head", branch, "--base", base,
+             "--title", TITLE.format(template=template),
+             "--body", BODY.format(template=template)).strip().splitlines()[-1]
+    pr = json.loads(gh("pr", "view", url, "--json", "number,url,id"))
+    print(f"[{repo}] opened {pr['url']}")
 
     graphql(
         "mutation($id: ID!) { enablePullRequestAutoMerge("
@@ -168,6 +216,14 @@ def main(argv: list[str]) -> int:
     )
     print(f"[{repo}] auto-merge enabled for {pr['url']}")
     return 0
+
+
+def retire(repo: str, branch: str, prs: list[dict], reason: str) -> None:
+    """Close the open sync pull requests and delete the sync branch."""
+    for p in prs:
+        gh("pr", "close", p["url"], "-R", repo, "--comment", reason)
+        print(f"[{repo}] closed {p['url']}")
+    gh("api", "-X", "DELETE", f"repos/{repo}/git/refs/heads/{branch}")
 
 
 if __name__ == "__main__":
