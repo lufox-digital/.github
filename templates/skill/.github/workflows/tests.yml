@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: MIT
+# SPDX-FileCopyrightText: Lufox Digital GmbH
+name: Skill Tests
+
+# Runs the repository's own tests through the skill-repo-skill reusable: shell
+# tests (tests/**/*.sh, skills/*/scripts/tests/**/*.sh), Python test scripts
+# (tests/**/*.py, skills/*/scripts/tests/**/*.py) and PHP entrypoints
+# (tests/**/*.php). `require_tests: true` fails a repo that ships scripts and
+# runs no test file. A repo whose tests need other globs, another runner or no
+# such gate declares this file in .github/template.yaml's intentional-drift.
+
+# `merge_group`: `tests / Skill Tests` is a required context in repos that
+# use a merge queue, so it has to report on the gh-readonly-queue ref too.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  merge_group:
+
+permissions: {}
+
+jobs:
+  tests:
+    uses: lufox-digital/skill-repo-skill/.github/workflows/tests.yml@main
+    permissions:
+      contents: read
+    with:
+      require_tests: true
