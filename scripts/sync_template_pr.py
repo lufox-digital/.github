@@ -79,7 +79,8 @@ BODY = (
     "Opened by the scheduled template sync of lufox-digital/.github "
     "(.github/workflows/template-sync.yml). It brings the files the "
     "{template} template governs back in line with templates/{template}/.github/ "
-    "The repository's auto-merge workflow approves it and merges it once its checks pass.\n\n"
+    "The repository's auto-merge workflow approves it, and the sync job merges it once "
+    "its checks pass.\n\n"
     "To keep a file different from the template, add its path to "
     "intentional-drift in .github/template.yaml; the next sync then leaves it alone."
 )
@@ -177,6 +178,16 @@ def main(argv: list[str]) -> int:
 
     # Read the state of the sync branch before anything is written.
     base = gh("api", f"repos/{repo}", "--jq", ".default_branch").strip()
+    # The template was applied to the checkout. A commit to the default branch
+    # since then is missing there, and a sync commit built on the newer head
+    # would revert it.
+    base_sha = gh("api", f"repos/{repo}/git/ref/heads/{base}", "--jq", ".object.sha").strip()
+    checked_out = subprocess.run(["git", "-C", str(checkout), "rev-parse", "HEAD"],
+                                 check=True, capture_output=True, text=True).stdout.strip()
+    if checked_out != base_sha:
+        print(f"[{repo}] {base} moved to {base_sha} after the checkout of {checked_out}; "
+              "nothing written, the next run syncs it", file=sys.stderr)
+        return 1
     exists = subprocess.run(
         ["gh", "api", f"repos/{repo}/git/ref/heads/{branch}"],
         check=False, capture_output=True, text=True).returncode == 0
@@ -219,7 +230,6 @@ def main(argv: list[str]) -> int:
 
     if exists:
         retire(repo, branch, prs, "Superseded by a newer template sync.")
-    base_sha = gh("api", f"repos/{repo}/git/ref/heads/{base}", "--jq", ".object.sha").strip()
     gh("api", "-X", "POST", f"repos/{repo}/git/refs",
        "-f", f"ref=refs/heads/{branch}", "-f", f"sha={base_sha}")
 
@@ -312,7 +322,23 @@ def land(repo: str, number: int, url: str, head: str) -> int:
     # gh pr merge also exits 0 when GitHub only armed auto-merge, for example
     # because an unresolved conversation holds the pull request, and on a
     # merge-queue branch such a request never becomes a queue entry.
-    s = pr_state(repo, number)
+    for _ in range(5):
+        try:
+            s = pr_state(repo, number)
+            break
+        except SystemExit as e:
+            print(f"[{repo}] could not read {url} after the merge call, retrying: {e}",
+                  file=sys.stderr)
+            time.sleep(POLL_SECONDS)
+    else:
+        # The outcome is unknown. Clear a request GitHub may have armed; gh
+        # refuses --disable-auto for a pull request in the merge queue, so an
+        # entry that did reach the queue stays there.
+        subprocess.run(["gh", "pr", "merge", url, "-R", repo, "--disable-auto"],
+                       check=False, capture_output=True, text=True)
+        print(f"[{repo}] {url}: could not read the result of the merge call; any armed "
+              "auto-merge request was cleared, check the pull request", file=sys.stderr)
+        return 1
     if s["state"] == "MERGED" or s["isInMergeQueue"]:
         print(f"[{repo}] {url} {'merged' if s['state'] == 'MERGED' else 'added to the merge queue'}")
         return 0

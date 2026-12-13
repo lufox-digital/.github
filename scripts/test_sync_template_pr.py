@@ -43,7 +43,8 @@ FAKE_GH = textwrap.dedent('''\
             # merged when the test names none.
             states = json.loads(os.environ.get("GH_STATES", '[{"state": "MERGED"}]'))
             n = len(open(os.environ["GH_LOG"]).read().split("isInMergeQueue")) - 2
-            if os.environ.get("GH_STATE_FAILS_AT") in (str(n), "all"):
+            fails = os.environ.get("GH_STATE_FAILS_AT", "").split(",")
+            if str(n) in fails or "all" in fails:
                 print("HTTP 502", file=sys.stderr)
                 sys.exit(1)
             s = {"state": "OPEN", "headRefOid": "c0ffee", "isInMergeQueue": False, "reviewDecision": None,
@@ -63,7 +64,7 @@ FAKE_GH = textwrap.dedent('''\
     if args[0] == "api" and args[-1] == ".default_branch":
         out("main")
     if args[0] == "api" and args[1].endswith("/git/ref/heads/main"):
-        out("basesha")
+        out(os.environ.get("GH_BASE_SHA", "basesha"))
     if args[0] == "api" and "/git/ref/heads/sync/" in args[1]:
         sys.exit(0 if os.environ.get("GH_BRANCH_EXISTS") == "1" else 1)
     if args[0] == "api" and "/compare/" in args[1]:
@@ -103,6 +104,8 @@ class Base(unittest.TestCase):
         (self.repo / ".github" / "labeler.yml").write_text("a: b\n")
         git(self.repo, "add", "-A")
         git(self.repo, "commit", "-qm", "init")
+        head = subprocess.run(["git", "-C", str(self.repo), "rev-parse", "HEAD"],
+                              check=True, capture_output=True, text=True).stdout.strip()
         bin_dir = self.tmp / "bin"
         bin_dir.mkdir()
         (bin_dir / "gh").write_text(FAKE_GH)
@@ -112,7 +115,7 @@ class Base(unittest.TestCase):
         # ends in the timeout branch instead of hanging the suite.
         self.env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}",
                     "GH_LOG": str(self.log), "SYNC_POLL_SECONDS": "0",
-                    "SYNC_WAIT_MINUTES": "0.02"}
+                    "SYNC_WAIT_MINUTES": "0.02", "GH_BASE_SHA": head}
 
     def _run_script(self, *extra: str, **env: str) -> subprocess.CompletedProcess:
         return subprocess.run(
@@ -226,7 +229,7 @@ class MainTest(Base):
                   if c["stdin"] and "createCommitOnBranch" in c["stdin"]]
         self.assertEqual(len(commit), 1)
         inp = commit[0]["variables"]["input"]
-        self.assertEqual(inp["expectedHeadOid"], "basesha")
+        self.assertEqual(inp["expectedHeadOid"], self.env["GH_BASE_SHA"])
         self.assertEqual([a["path"] for a in inp["fileChanges"]["additions"]],
                          [".github/labeler.yml"])
         self.assertEqual([c["args"][:2] for c in self.writes()][-1], ["pr", "create"])
@@ -377,6 +380,28 @@ class MainTest(Base):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("could not read its state", r.stderr)
         self.assertEqual(self.merge_calls(), [])
+
+    def test_default_branch_moved_since_the_checkout_writes_nothing(self) -> None:
+        self.change_labeler()
+        r = self._run_script(GH_BASE_SHA="moved")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("moved to moved", r.stderr)
+        self.assertEqual(self.writes(), [])
+
+    def test_failed_read_after_the_merge_call_is_retried(self) -> None:
+        self.change_labeler()
+        r = self._run_script(GH_STATES=json.dumps([{}, {"isInMergeQueue": True}]),
+                             GH_STATE_FAILS_AT="1")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("after the merge call, retrying", r.stderr)
+        self.assertEqual([c[5] for c in self.merge_calls()], ["--merge"])
+
+    def test_unreadable_result_of_the_merge_call_clears_a_request(self) -> None:
+        self.change_labeler()
+        r = self._run_script(GH_STATES=json.dumps([{}]), GH_STATE_FAILS_AT="1,2,3,4,5")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("could not read the result of the merge call", r.stderr)
+        self.assertEqual([c[5] for c in self.merge_calls()], ["--merge", "--disable-auto"])
 
     def test_closed_pull_request_is_not_merged(self) -> None:
         self.change_labeler()
