@@ -96,6 +96,7 @@ Container images build 5 platforms: `linux/386, linux/amd64, linux/arm/v6, linux
 **Frontend-embedding repos** (e.g. ones with `//go:embed *.css`): ship a `bun run build:assets` script in `package.json`. `release.yml` runs it via `build-go-attest.yml`'s `pre-build-command` before `go build`, so embedded assets exist when the matrix binary compiles. Non-frontend repos share the identical workflow — the step is a no-op when `package.json` is absent.
 
 **Dockerfile convention** (all go-app repos):
+
 ```dockerfile
 FROM alpine:<pinned> AS binary-selector
 ARG TARGETARCH
