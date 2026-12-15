@@ -6,7 +6,7 @@ Canonical workflow set for a netresearch Go application repository
 ## Files included
 
 | File | Purpose |
-|---|---|
+| --- | --- |
 | `.github/workflows/auto-merge-deps.yml` | Auto-approve + auto-merge Dependabot/Renovate PRs, auto-approve template-sync PRs, via org reusable. |
 | `.github/workflows/check-template-drift.yml` | Blocks PRs that drift from this template; exceptions in `.github/template.yaml`. |
 | `.github/workflows/ci.yml` | Build, vet, test (+ smoke, coverage ≥80%), golangci-lint, govulncheck, gosec, fuzz corpus replay, license check. |
