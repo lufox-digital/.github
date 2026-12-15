@@ -12,7 +12,7 @@ Every netresearch Go repository runs an identical, committed-to-repo workflow st
 **In-scope repos (6):**
 
 | Repo | Kind | Template |
-|---|---|---|
+| --- | --- | --- |
 | ofelia | app (fork) | go-app |
 | ldap-manager | app | go-app |
 | ldap-selfservice-password-changer | app | go-app |
@@ -71,6 +71,7 @@ Each consuming repo:
 
 - Includes `check-template-drift.yml` caller (part of the template, so self-verifies).
 - Has `.github/template.yaml`:
+
   ```yaml
   template: go-app            # or go-lib
   intentional-drift:
@@ -78,6 +79,7 @@ Each consuming repo:
       reason: "upstream-fork patches conflict with smoke/full split"
       expires: 2026-07-01
   ```
+
 - Drift check is a **required status check** — blocking merge.
 
 A scheduled `drift-scan.yml` in `netresearch/.github` runs weekly across the fleet and opens/updates one issue per repo listing active drift.
@@ -96,6 +98,7 @@ Container images build 5 platforms: `linux/386, linux/amd64, linux/arm/v6, linux
 **Frontend-embedding repos** (e.g. ones with `//go:embed *.css`): ship a `bun run build:assets` script in `package.json`. `release.yml` runs it via `build-go-attest.yml`'s `pre-build-command` before `go build`, so embedded assets exist when the matrix binary compiles. Non-frontend repos share the identical workflow — the step is a no-op when `package.json` is absent.
 
 **Dockerfile convention** (all go-app repos):
+
 ```dockerfile
 FROM alpine:<pinned> AS binary-selector
 ARG TARGETARCH
@@ -124,7 +127,7 @@ No per-push `container.yml` workflow — containers are only built on tag push f
 Executed without grace periods or soft-warn phases.
 
 | Wave | Scope | Deliverable |
-|---|---|---|
+| --- | --- | --- |
 | 0 | Foundation: extend + add reusables; add templates; add scripts; add drift-scan | Single PR against `netresearch/.github` |
 | 1 | ofelia: sync to go-app template + raise coverage if needed | One PR against ofelia |
 | 2 | raybeam, ldap-manager, ldap-selfservice-password-changer: sync to go-app | Three parallel PRs |
@@ -134,7 +137,7 @@ Executed without grace periods or soft-warn phases.
 ## Trigger matrix
 
 | Workflow | Triggers |
-|---|---|
+| --- | --- |
 | auto-merge-deps | `pull_request_target` |
 | ci / go-check | `push: main, tags`, `pull_request`, `merge_group`, `workflow_dispatch`, `schedule` (weekly) |
 | codeql | `push: main`, `pull_request`, `schedule` |

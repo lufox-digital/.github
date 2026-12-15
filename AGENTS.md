@@ -86,7 +86,6 @@ is stuck. `scripts/renovate-stuck.py --dry-run` prints the planned actions
 without writing. `GITHUB_TOKEN` reads public repositories only, so the one
 private repository is not scanned.
 
-
 ## Failing scheduled workflows
 
 A scheduled run has no pull request and no author, so a red one notifies no
