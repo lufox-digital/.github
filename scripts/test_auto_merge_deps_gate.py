@@ -11,6 +11,10 @@ The "Read hold labels" step is run from the workflow text with `gh` replaced
 by a stub, as scripts/test_auto_merge_deps_checks.py runs the merge step. Its
 cases pin that a hold label added after the event, or a label read that fails,
 stops the approval and the merge.
+
+MergeTokenTest pins which secrets the merge token is minted from: the
+caller's merge-app-* secrets, or on this repository's own pull_request_target
+run the org App's.
 """
 
 import ast
@@ -37,19 +41,30 @@ JOB_IF = expression('.jobs.auto-merge.if')
 STEP_IF = expression('.jobs.auto-merge.steps[] | select(.name == "Enable auto-merge") | .if')
 LABELS_STEP = '.jobs.auto-merge.steps[] | select(.name == "Read hold labels")'
 PROCEED = "steps.labels.outputs.proceed == 'true'"
+APP_CONFIGURED = expression('.jobs.auto-merge.env.MERGE_APP_CONFIGURED')
+MINT_APP_ID = expression('.jobs.auto-merge.steps[] | select(.name == "Mint merge token") | .with.app-id')
+MINT_KEY = expression('.jobs.auto-merge.steps[] | select(.name == "Mint merge token") | .with.private-key')
 
 
 
 def evaluate(text: str, context: dict) -> bool:
+    return bool(value(text, context))
+
+
+def value(text: str, context: dict):
+    """The value of an expression; `||` and `&&` return an operand, as in GitHub."""
     text = " ".join(text.split())
+    if text.startswith("${{") and text.endswith("}}"):
+        text = text[3:-2]
     # labels.*.name, the one object filter the two expressions use.
     text = re.sub(r"([\w.]+)\.labels\.\*\.name", r"label_names(\1)", text)
     text = text.replace("&&", " and ").replace("||", " or ")
     text = re.sub(r"!(?!=)", " not ", text)
     # Hyphenated names outside the quoted strings.
-    for name in ("update-type", "package-ecosystem", "safe-updates-only"):
+    for name in ("update-type", "package-ecosystem", "safe-updates-only",
+                 "merge-app-id", "merge-app-private-key"):
         text = text.replace(f".{name}", "." + name.replace("-", "_"))
-    return bool(walk(ast.parse(text.strip(), mode="eval").body, context))
+    return walk(ast.parse(text.strip(), mode="eval").body, context)
 
 
 FUNCTIONS = {
@@ -62,8 +77,12 @@ FUNCTIONS = {
 def walk(node: ast.AST, context: dict):
     """Evaluate the boolean subset GitHub expressions use here, nothing else."""
     if isinstance(node, ast.BoolOp):
-        values = (walk(v, context) for v in node.values)
-        return all(values) if isinstance(node.op, ast.And) else any(values)
+        # The first operand that decides the result, like GitHub's && and ||.
+        for operand in node.values:
+            result = walk(operand, context)
+            if bool(result) != isinstance(node.op, ast.And):
+                return result
+        return result
     if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
         return not walk(node.operand, context)
     if isinstance(node, ast.Compare) and len(node.ops) == 1:
@@ -295,6 +314,42 @@ class LabelStepTest(unittest.TestCase):
                 self.assert_stopped(result, output)
                 self.assertIn("::warning::Could not read the labels", result.stdout)
                 self.assertEqual(len(calls), 1, calls)
+
+
+class MergeTokenTest(unittest.TestCase):
+    """Which App the merge token comes from (#450, #679).
+
+    Under workflow_call the caller passes merge-app-id and
+    merge-app-private-key, and the org secrets are empty unless passed. On this
+    repository's own pull_request_target run nobody passes anything, and the
+    org secrets PROJECT_APP_ID and PROJECT_APP_PRIVATE_KEY are what is there.
+    """
+
+    def token(self, **secrets) -> tuple:
+        ctx = {"secrets": secrets}
+        return (value(APP_CONFIGURED, ctx), value(MINT_APP_ID, ctx), value(MINT_KEY, ctx))
+
+    def test_self_trigger_mints_with_the_org_app(self):
+        # A GITHUB_TOKEN queue entry starts no merge_group run, so lufox-digital/.github#679
+        # sat AWAITING_CHECKS and held up everything behind it.
+        self.assertEqual(self.token(PROJECT_APP_ID="org-id", PROJECT_APP_PRIVATE_KEY="org-key"),
+                         (True, "org-id", "org-key"))
+
+    def test_caller_secrets_win(self):
+        self.assertEqual(self.token(merge_app_id="caller-id", merge_app_private_key="caller-key"),
+                         (True, "caller-id", "caller-key"))
+
+    def test_caller_secrets_win_over_inherited_org_secrets(self):
+        self.assertEqual(self.token(merge_app_id="caller-id", merge_app_private_key="caller-key",
+                                    PROJECT_APP_ID="org-id", PROJECT_APP_PRIVATE_KEY="org-key"),
+                         (True, "caller-id", "caller-key"))
+
+    def test_without_any_app_secret_the_merge_uses_github_token(self):
+        self.assertIs(self.token()[0], False)
+
+    def test_an_id_without_a_key_is_not_configured(self):
+        self.assertIs(self.token(PROJECT_APP_ID="org-id")[0], False)
+        self.assertIs(self.token(merge_app_id="caller-id")[0], False)
 
 
 if __name__ == "__main__":
