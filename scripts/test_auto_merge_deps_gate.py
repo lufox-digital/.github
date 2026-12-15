@@ -6,12 +6,20 @@ with a small translation to Python, the same subset that
 for its own workflow. The cases pin who may get a pull request approved and
 merged: Renovate and Dependabot as before, and the netresearch-project-bot App
 for its template-sync branches only.
+
+The "Read hold labels" step is run from the workflow text with `gh` replaced
+by a stub, as scripts/test_auto_merge_deps_checks.py runs the merge step. Its
+cases pin that a hold label added after the event, or a label read that fails,
+stops the approval and the merge.
 """
 
 import ast
+import json
+import os
 import pathlib
 import re
 import subprocess
+import tempfile
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -27,6 +35,8 @@ def expression(path: str) -> str:
 
 JOB_IF = expression('.jobs.auto-merge.if')
 STEP_IF = expression('.jobs.auto-merge.steps[] | select(.name == "Enable auto-merge") | .if')
+LABELS_STEP = '.jobs.auto-merge.steps[] | select(.name == "Read hold labels")'
+PROCEED = "steps.labels.outputs.proceed == 'true'"
 
 
 
@@ -75,7 +85,8 @@ def walk(node: ast.AST, context: dict):
 
 
 def context(author: str, actor: str, ref: str, head_repo: str = REPO, labels=(),
-            safe_only: bool = False, update_type: str = "") -> dict:
+            safe_only: bool = False, update_type: str = "", proceed=True) -> dict:
+    labels_step = {} if proceed is None else {"outputs": {"proceed": "true" if proceed else "false"}}
     return {
         "github": {"repository": REPO, "actor": actor,
                    "event": {"pull_request": {
@@ -83,7 +94,8 @@ def context(author: str, actor: str, ref: str, head_repo: str = REPO, labels=(),
                        "head": {"ref": ref, "repo": {"full_name": head_repo}},
                        "labels": [{"name": n} for n in labels]}}},
         "inputs": {"safe_updates_only": safe_only},
-        "steps": {"metadata": {"outputs": {"update_type": update_type,
+        "steps": {"labels": labels_step,
+                  "metadata": {"outputs": {"update_type": update_type,
                                            "package_ecosystem": ""}}},
     }
 
@@ -149,6 +161,140 @@ class MergeStepConditionTest(unittest.TestCase):
         self.assertTrue(self.merges(author="dependabot[bot]", actor="dependabot[bot]",
                                     ref="dependabot/x", safe_only=True,
                                     update_type="version-update:semver-minor"))
+
+    def test_live_hold_label_or_unread_labels_stop_the_merge(self):
+        # "false" is a hold label or a failed read; None is a run of the
+        # label step that wrote nothing. Both must stop it.
+        for proceed in (False, None):
+            with self.subTest(proceed=proceed):
+                self.assertFalse(self.merges(author="renovate[bot]", actor="renovate[bot]",
+                                             ref="renovate/x", proceed=proceed))
+
+
+def top_level_or(text: str) -> bool:
+    """Whether `||` occurs outside parentheses, where it would bypass a leading conjunct."""
+    depth = 0
+    for i, char in enumerate(text):
+        depth += {"(": 1, ")": -1}.get(char, 0)
+        if depth == 0 and text.startswith("||", i):
+            return True
+    return False
+
+
+class LabelGateTest(unittest.TestCase):
+    def test_every_step_after_the_label_read_requires_it(self):
+        names = json.loads(subprocess.run(
+            ["yq", "-o=json", "[.jobs.auto-merge.steps[].name]", str(WORKFLOW)],
+            check=True, capture_output=True, text=True).stdout)
+        later = names[names.index("Read hold labels") + 1:]
+        self.assertIn("Approve PR", later)
+        self.assertIn("Enable auto-merge", later)
+        for name in later:
+            condition = " ".join(expression(
+                f'.jobs.auto-merge.steps[] | select(.name == "{name}") | .if').split())
+            with self.subTest(step=name):
+                self.assertTrue(condition.startswith(PROCEED + " &&") or condition == PROCEED,
+                                condition)
+                self.assertFalse(top_level_or(condition), condition)
+
+    def test_label_step_runs_before_the_approval(self):
+        names = expression("[.jobs.auto-merge.steps[].name] | join(\"\\n\")").splitlines()
+        self.assertLess(names.index("Read hold labels"), names.index("Approve PR"))
+        self.assertEqual(expression(LABELS_STEP + " | .id"), "labels")
+        self.assertEqual(expression(LABELS_STEP + " | .if"), "null")
+
+
+GH_STUB = r"""#!/usr/bin/env bash
+set -euo pipefail
+d="$STUB_DIR"
+echo "$*" >> "$d/calls"
+case "$*" in
+  "pr view "*" --json labels,autoMergeRequest")
+    [ ! -e "$d/view.fail" ] || { echo "HTTP 502" >&2; exit 1; }
+    cat "$d/view.json" ;;
+  "pr merge --disable-auto "*) [ ! -e "$d/disable.fail" ] || exit 1 ;;
+  *) echo "unexpected gh call: $*" >&2; exit 2 ;;
+esac
+"""
+
+
+class LabelStepTest(unittest.TestCase):
+    """Run the shipped "Read hold labels" script with a stubbed `gh`."""
+
+    URL = "https://github.com/lufox-digital/example/pull/1"
+
+    def run_step(self, view=None, fail=False, disable_fails=False):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = pathlib.Path(tmp)
+            bin_dir = tmp / "bin"
+            bin_dir.mkdir()
+            gh = bin_dir / "gh"
+            gh.write_text(GH_STUB)
+            gh.chmod(0o755)
+            if fail:
+                (tmp / "view.fail").touch()
+            if disable_fails:
+                (tmp / "disable.fail").touch()
+            (tmp / "view.json").write_text(view if isinstance(view, str) else json.dumps(view))
+            output = tmp / "output"
+            output.touch()
+            env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "STUB_DIR": str(tmp),
+                   "GITHUB_OUTPUT": str(output), "PR_URL": self.URL,
+                   "HOLD_SELECT": expression(LABELS_STEP + " | .env.HOLD_SELECT")}
+            script = expression(LABELS_STEP + " | .run")
+            result = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True)
+            calls = (tmp / "calls").read_text().splitlines() if (tmp / "calls").exists() else []
+            return result, output.read_text().splitlines(), calls
+
+    @staticmethod
+    def pr(*labels, armed=False):
+        return {"labels": [{"id": "x", "name": n, "description": "", "color": "ededed"} for n in labels],
+                "autoMergeRequest": {"enabledAt": "2026-12-15T00:00:00Z"} if armed else None}
+
+    def assert_stopped(self, result, output):
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(output, ["proceed=false"])
+
+    def test_no_label_proceeds(self):
+        for view in (self.pr(), self.pr("dependencies", "renovate")):
+            with self.subTest(view=view):
+                result, output, calls = self.run_step(view)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(output, ["proceed=true"])
+                self.assertEqual(calls, [f"pr view {self.URL} --json labels,autoMergeRequest"])
+
+    def test_each_hold_label_stops_without_touching_an_unarmed_request(self):
+        for label in ("deps-no-automerge", "deps-major"):
+            with self.subTest(label=label):
+                result, output, calls = self.run_step(self.pr("dependencies", label))
+                self.assert_stopped(result, output)
+                self.assertIn(f"::notice::Labelled {label} after the event was raised", result.stdout)
+                self.assertEqual(len(calls), 1, calls)
+
+    def test_hold_label_clears_an_armed_request(self):
+        result, output, calls = self.run_step(self.pr("deps-no-automerge", armed=True))
+        self.assert_stopped(result, output)
+        self.assertEqual(calls[1:], [f"pr merge --disable-auto {self.URL}"])
+        self.assertIn("The armed auto-merge request was cleared.", result.stdout)
+
+    def test_failed_clearing_is_reported_and_still_stops(self):
+        result, output, calls = self.run_step(self.pr("deps-major", armed=True), disable_fails=True)
+        self.assert_stopped(result, output)
+        self.assertIn("may still be armed", result.stdout)
+
+    def test_failed_read_stops(self):
+        result, output, calls = self.run_step(self.pr(), fail=True)
+        self.assert_stopped(result, output)
+        self.assertIn("::warning::Could not read the labels", result.stdout)
+        self.assertEqual(len(calls), 1, calls)
+
+    def test_answer_without_a_label_list_stops(self):
+        for view in ("", "not json", "null", "{}", '{"labels": null}', '{"labels": "deps-major"}'):
+            with self.subTest(view=view):
+                result, output, calls = self.run_step(view)
+                self.assert_stopped(result, output)
+                self.assertIn("::warning::Could not read the labels", result.stdout)
+                self.assertEqual(len(calls), 1, calls)
 
 
 if __name__ == "__main__":

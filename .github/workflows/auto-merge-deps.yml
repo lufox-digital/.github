@@ -82,6 +82,8 @@ jobs:
     # The label check sits here as well as on the merge step, so a labelled
     # update is not approved either — an approved-but-unmerged pull request
     # looks cleared when nobody has looked at it. See the note on that step.
+    # Both read the event payload; the step "Read hold labels" reads the
+    # labels again from the API, for a label added after the event was raised.
     #
     # Both label names are honoured: the preset renames deps-major to
     # deps-no-automerge, and whichever of the two changes lands first, the
@@ -126,7 +128,68 @@ jobs:
         with:
           egress-policy: audit
 
+      # The label checks on the job and on "Enable auto-merge" read the payload
+      # of the event that started this run, a copy taken when the event was
+      # raised. Renovate cannot set labels in the call that creates a pull
+      # request; it adds them in a second request. A run whose payload was
+      # built before the label landed sees none, approves the pull request and
+      # arms or performs the merge, and no later step reads the labels again.
+      # Measured in lufox-digital/timetracker on #966, #1016 and #1105: the
+      # label landed one second after the pull request was created and the
+      # run of the opened event, 3-4 seconds after it, was skipped, so the
+      # payload held all three times.
+      #
+      # So read the labels as they are now, before anything is approved. A
+      # hold label stops the job here and clears an auto-merge request a
+      # previous run armed. A read that fails, or returns something other than
+      # a label list, proves nothing about the labels, so it stops the job as
+      # well: unapproved and unmerged is the safe side of not knowing. The
+      # payload checks stay, because they skip the job without a runner.
+      #
+      # Every later step requires proceed == 'true', so a run of this step
+      # that wrote nothing stops the job too.
+      - name: Read hold labels
+        id: labels
+        env:
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Names the hold labels on the pull request and whether an
+          # auto-merge request is armed, and fails on anything that is not a
+          # label list; scripts/test_auto_merge_deps_gate.py runs this step.
+          HOLD_SELECT: >-
+            if (.labels | type) == "array" then
+            {hold: [.labels[].name | select(. == "deps-no-automerge" or . == "deps-major")],
+             armed: (.autoMergeRequest != null)}
+            else error("no label list") end
+        run: |
+          set -euo pipefail
+
+          if ! PR_JSON=$(gh pr view "$PR_URL" --json labels,autoMergeRequest 2>/dev/null) ||
+             ! STATE=$(printf '%s' "$PR_JSON" | jq -ce "$HOLD_SELECT" 2>/dev/null); then
+            echo "::warning::Could not read the labels of the pull request - not approved, not merged."
+            echo "proceed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          HOLD=$(printf '%s' "$STATE" | jq -r '.hold | join(", ")')
+          if [ -n "$HOLD" ]; then
+            CLEARED=""
+            if [ "$(printf '%s' "$STATE" | jq -r '.armed')" = "true" ]; then
+              if gh pr merge --disable-auto "$PR_URL"; then
+                CLEARED=" The armed auto-merge request was cleared."
+              else
+                CLEARED=" Clearing the armed auto-merge request failed, so it may still be armed."
+              fi
+            fi
+            echo "::notice::Labelled $HOLD after the event was raised - not approved, not merged.$CLEARED"
+            echo "proceed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          echo "proceed=true" >> "$GITHUB_OUTPUT"
+
       - name: Approve PR
+        if: steps.labels.outputs.proceed == 'true'
         env:
           PR_URL: ${{ github.event.pull_request.html_url }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -134,7 +197,7 @@ jobs:
 
       - name: Dependabot metadata
         id: metadata
-        if: inputs.safe-updates-only && github.event.pull_request.user.login == 'dependabot[bot]'
+        if: steps.labels.outputs.proceed == 'true' && inputs.safe-updates-only && github.event.pull_request.user.login == 'dependabot[bot]'
         uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
@@ -148,7 +211,7 @@ jobs:
       # dependency updates from merging.
       - name: Mint merge token
         id: app-token
-        if: env.MERGE_APP_CONFIGURED == 'true'
+        if: steps.labels.outputs.proceed == 'true' && env.MERGE_APP_CONFIGURED == 'true'
         continue-on-error: true
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
@@ -158,7 +221,9 @@ jobs:
           permission-pull-requests: write
 
       - name: Report merge token fallback
-        if: env.MERGE_APP_CONFIGURED == 'true' && steps.app-token.outcome != 'success'
+        if: >-
+          steps.labels.outputs.proceed == 'true' &&
+          env.MERGE_APP_CONFIGURED == 'true' && steps.app-token.outcome != 'success'
         run: >-
           echo "::warning::The merge App's token could not be minted - merging
           with GITHUB_TOKEN, so the merge commit gets no CI run (#450). Check
@@ -176,9 +241,11 @@ jobs:
       #
       # Checked on the job as well as the step, so the label also stops the
       # approval - approving one and then not merging it would leave a pull
-      # request that looks cleared when nobody has looked at it.
+      # request that looks cleared when nobody has looked at it. Both checks
+      # read the event payload; "Read hold labels" reads the live labels.
       - name: Enable auto-merge
         if: >-
+          steps.labels.outputs.proceed == 'true' &&
           github.event.pull_request.user.login != 'netresearch-project-bot[bot]' &&
           !contains(github.event.pull_request.labels.*.name, 'deps-no-automerge') &&
           !contains(github.event.pull_request.labels.*.name, 'deps-major') &&
