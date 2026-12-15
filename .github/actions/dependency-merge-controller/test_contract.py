@@ -31,8 +31,10 @@ def fingerprint(text):
 class ContractTest(unittest.TestCase):
     # Pins auto-merge-deps.yml, so a change to it is a deliberate one. The
     # gate content was last updated for the read-back after the merge call
-    # (#585) and the example caller in its header comment for the
-    # organisation rename to lufox-digital, the self trigger for
+    # (#585) and for the "Read hold labels" step, which reads the hold labels
+    # from the API before the approval because Renovate adds them after the
+    # event payload is built, and the example caller in its header comment
+    # for the organisation rename to lufox-digital, the self trigger for
     # pull_request_target (the org Actions policy allows only that event for
     # this file), and the template-sync pull requests of
     # netresearch-project-bot[bot] it approves; action pin bumps
@@ -42,7 +44,7 @@ class ContractTest(unittest.TestCase):
         root = Path(__file__).resolve().parents[3]
         legacy = root / ".github/workflows/auto-merge-deps.yml"
         self.assertEqual(fingerprint(legacy.read_bytes()),
-                         "e13f11bb9663542465f56b854f2d428e96d9dfd32f1f71d58d918cce05964c37",
+                         "45bc51b3cf36ea1af19cf1693c24b77737c12a59eb04956af62b33c6f5c77993",
                          msg=".github/workflows/auto-merge-deps.yml changed beyond an action pin or "
                              "version bump. The file is frozen on purpose: revert the edit, or make it "
                              "a deliberate contract change and update this fingerprint in the same PR.")
