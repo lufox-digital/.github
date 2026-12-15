@@ -1,0 +1,10 @@
+# actionlint types the secrets context of a workflow that has a workflow_call
+# trigger from its declared secrets alone. auto-merge-deps.yml also runs on
+# its own pull_request_target trigger, where it falls back to the org secrets
+# PROJECT_APP_ID and PROJECT_APP_PRIVATE_KEY (see MERGE_APP_CONFIGURED there).
+# Declaring them as workflow_call secrets would invite callers to pass them,
+# so only these two names are exempt, and only in that file.
+paths:
+  .github/workflows/auto-merge-deps.yml:
+    ignore:
+      - 'property "project_app_(id|private_key)" is not defined in object type'

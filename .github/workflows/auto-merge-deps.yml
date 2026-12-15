@@ -121,7 +121,20 @@ jobs:
     env:
       # Secrets are not allowed in a step's if:, so their presence is
       # carried as an env flag.
-      MERGE_APP_CONFIGURED: ${{ secrets.merge-app-id != '' && secrets.merge-app-private-key != '' }}
+      #
+      # The org secrets PROJECT_APP_ID and PROJECT_APP_PRIVATE_KEY are the
+      # fallback for the self trigger above. That run is no workflow_call, so
+      # nobody passes merge-app-id; without the fallback this job cleared
+      # Renovate's own auto-merge request on lufox-digital/.github and
+      # enqueued with GITHUB_TOKEN, an entry that starts no merge_group run
+      # (#450) and sat AWAITING_CHECKS ahead of every later pull request
+      # (#679 on 2026-12-15). Under workflow_call the caller has to pass a
+      # secret, by name or with `secrets: inherit` (GitHub's "Reuse
+      # workflows" page). For a caller that passes secrets by name the org
+      # names stay empty, so it keeps choosing with merge-app-id or by leaving
+      # it out. A caller with `secrets: inherit` gets the org App here, which
+      # is what merge-app-id would have given it.
+      MERGE_APP_CONFIGURED: ${{ (secrets.merge-app-id || secrets.PROJECT_APP_ID) != '' && (secrets.merge-app-private-key || secrets.PROJECT_APP_PRIVATE_KEY) != '' }}
     steps:
       - name: Harden Runner
         uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
@@ -215,8 +228,8 @@ jobs:
         continue-on-error: true
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
-          app-id: ${{ secrets.merge-app-id }}
-          private-key: ${{ secrets.merge-app-private-key }}
+          app-id: ${{ secrets.merge-app-id || secrets.PROJECT_APP_ID }}
+          private-key: ${{ secrets.merge-app-private-key || secrets.PROJECT_APP_PRIVATE_KEY }}
           permission-contents: write
           permission-pull-requests: write
 
