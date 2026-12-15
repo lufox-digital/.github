@@ -137,7 +137,7 @@ jobs:
       # Measured in lufox-digital/timetracker on #966, #1016 and #1105: the
       # label landed one second after the pull request was created and the
       # run of the opened event, 3-4 seconds after it, was skipped, so the
-      # payload held all three times, by two to three seconds.
+      # payload held all three times.
       #
       # So read the labels as they are now, before anything is approved. A
       # hold label stops the job here and clears an auto-merge request a
