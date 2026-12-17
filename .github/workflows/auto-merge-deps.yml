@@ -505,7 +505,23 @@ jobs:
             # request armed by github-actions never becomes a queue entry
             # (#411), so it is cleared below like one armed by anyone else or
             # one whose author cannot be read.
-            if [ "$MERGE_QUEUE" = "true" ] &&
+            #
+            # Like the native path, the request is kept only where the branch
+            # is proven to require checks, by its rules or by its classic
+            # protection; on a queue with nothing required GitHub would
+            # enqueue at once. Without that proof it is cleared as well.
+            QUEUE_GATE=false
+            if [ "$MERGE_QUEUE" = "true" ]; then
+              if printf '%s' "$QRULES" | jq -e 'any(.[]?; .type == "required_status_checks")' >/dev/null 2>&1; then
+                QUEUE_GATE=true
+              elif PROT=$(gh api "repos/$REPO/branches/$BASE_REF/protection" 2>/dev/null); then
+                REQ_COUNT=$(printf '%s' "$PROT" | jq '((.required_status_checks.contexts // []) + (.required_status_checks.checks // [])) | length' 2>/dev/null || echo 0)
+                if [ "${REQ_COUNT:-0}" -gt 0 ]; then
+                  QUEUE_GATE=true
+                fi
+              fi
+            fi
+            if [ "$QUEUE_GATE" = "true" ] &&
                ARMED_BY=$(gh api graphql -f owner="${REPO%%/*}" -f repo="${REPO#*/}" \
                  -F number="$PR_NUMBER" -f query="$ARMED_BY_QUERY" \
                  --jq '.data.repository.pullRequest.autoMergeRequest.enabledBy // {} | "\(.__typename)/\(.login)"' \

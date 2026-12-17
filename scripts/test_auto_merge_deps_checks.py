@@ -81,6 +81,10 @@ case "$*" in
   "api repos/"*"/rules/branches/"*)
     [ ! -e "$d/rules.fail" ] || { echo "HTTP 403" >&2; exit 1; }
     cat "$d/rules.json" 2>/dev/null || echo '[]' ;;
+  "api repos/"*"/branches/"*"/protection")
+    # Classic protection: readable only where a test provides it (403 otherwise).
+    [ -e "$d/protection.json" ] || { echo "HTTP 403" >&2; exit 1; }
+    cat "$d/protection.json" ;;
   "api repos/"*) echo '{"allow_squash_merge":false,"allow_merge_commit":true,"allow_auto_merge":false}' ;;
   "pr view "*isInMergeQueue*)
     # The real gh refuses this field: `Unknown JSON field: "isInMergeQueue"`.
@@ -173,7 +177,7 @@ def select(pages):
                                      check=True, capture_output=True, text=True).stdout)
 
 
-def gate(polls, rules=None, readback=None, fail=(), armed_by=None, armed_reads=None):
+def gate(polls, rules=None, readback=None, fail=(), armed_by=None, armed_reads=None, protection=None):
     """Run the step script; return (exit code, output, merge calls, polls made).
 
     `rules` is the base branch's rule list, `readback` the pull request as
@@ -182,7 +186,8 @@ def gate(polls, rules=None, readback=None, fail=(), armed_by=None, armed_reads=N
     object GraphQL returns for it ({} for an armed request whose actor is not
     readable). `fail` names stubbed calls that fail: "readback", "disable",
     "armed". `armed_reads`, a list, receives the calls that read who armed
-    the request.
+    the request. `protection` is the classic branch protection; without it
+    reading the protection fails, as it does for a token without admin rights.
     """
     script = yq(STEP + " | .run")
     env_block = json.loads(yq(STEP + " | .env | to_json"))
@@ -198,6 +203,8 @@ def gate(polls, rules=None, readback=None, fail=(), armed_by=None, armed_reads=N
         elif rules is not None:
             (stubs / "rules.json").write_text(json.dumps(rules))
         (stubs / "readback.json").write_text(json.dumps(readback or MERGED))
+        if protection is not None:
+            (stubs / "protection.json").write_text(json.dumps(protection))
         armed = None
         if armed_by is not None:
             (stubs / "armed").write_text("")
@@ -421,7 +428,9 @@ class GateTest(unittest.TestCase):
 
 
 URL = "https://github.com/lufox-digital/example/pull/1"
-QUEUE = [{"type": "merge_queue"}]
+QUEUE = [{"type": "merge_queue"}, {"type": "required_status_checks"}]
+QUEUE_ONLY = [{"type": "merge_queue"}]
+CLASSIC_CHECKS = {"required_status_checks": {"contexts": ["ci / All CI checks"], "checks": []}}
 RENOVATE = {"__typename": "Bot", "login": "renovate"}
 APP = {"__typename": "Bot", "login": "netresearch-project-bot"}
 
@@ -436,10 +445,11 @@ class ArmedRequestTest(unittest.TestCase):
     someone else did, or who armed it could not be read.
     """
 
-    def assert_kept(self, armed_by, name):
+    def assert_kept(self, armed_by, name, rules=QUEUE, protection=None):
         reads = []
-        code, output, merges, polls = gate([load("t3x-nr-vault-478")], rules=QUEUE,
-                                           armed_by=armed_by, armed_reads=reads)
+        code, output, merges, polls = gate([load("t3x-nr-vault-478")], rules=rules,
+                                           armed_by=armed_by, armed_reads=reads,
+                                           protection=protection)
         self.assertEqual((code, merges, polls), (0, [], 0), output)
         self.assertEqual(len(reads), 1, reads)
         self.assertIn(f"::notice::Kept the auto-merge request {name} armed", output)
@@ -501,6 +511,25 @@ class ArmedRequestTest(unittest.TestCase):
         self.assertEqual(code, 0, output)
         self.assertEqual(merges[0], f"pr merge --disable-auto {URL} after poll 0", output)
         self.assertEqual(reads, [])
+
+    def test_classic_required_checks_on_a_queue_keep_the_request(self):
+        self.assert_kept(RENOVATE, "renovate", rules=QUEUE_ONLY, protection=CLASSIC_CHECKS)
+
+    def test_queue_without_proven_required_checks_changes_nothing(self):
+        # As on the native path: GitHub would enqueue at once with nothing
+        # required, so without proof the request is cleared and the checks
+        # gated here. Classic protection unreadable, or readable and empty.
+        empty = {"required_status_checks": {"contexts": [], "checks": []}}
+        for protection in (None, empty, {}):
+            with self.subTest(protection=protection):
+                reads = []
+                code, output, merges, polls = gate([load("t3x-nr-vault-478")], rules=QUEUE_ONLY,
+                                                   armed_by=RENOVATE, armed_reads=reads,
+                                                   protection=protection)
+                self.assertEqual(code, 0, output)
+                self.assertEqual(merges, [f"pr merge --disable-auto {URL} after poll 0",
+                                          f"pr merge --merge {URL} after poll 1"], output)
+                self.assertEqual(reads, [])
 
     def test_query_reads_who_armed_the_request(self):
         query = " ".join(json.loads(yq(STEP + " | .env | to_json")).get("ARMED_BY_QUERY", "").split())
