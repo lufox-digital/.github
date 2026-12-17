@@ -531,6 +531,9 @@ jobs:
                   echo "::notice::Kept the auto-merge request ${ARMED_BY#Bot/} armed - GitHub adds the pull request to the merge queue once its required checks pass. Approved, not waited on here."
                   exit 0
                   ;;
+                *)
+                  # Anyone else, or nobody: cleared below as before.
+                  ;;
               esac
             fi
 

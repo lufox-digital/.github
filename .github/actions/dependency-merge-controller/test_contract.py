@@ -46,7 +46,7 @@ class ContractTest(unittest.TestCase):
         root = Path(__file__).resolve().parents[3]
         legacy = root / ".github/workflows/auto-merge-deps.yml"
         self.assertEqual(fingerprint(legacy.read_bytes()),
-                         "9e6b0bd64acc3e26bdb105b26abbe4d8f21b98669055eba849d694abdb155db5",
+                         "e88b1cc48e4060db9bf4cbe2a91b14740c15aef8c17ebc90ad3cc3ab333e9fbe",
                          msg=".github/workflows/auto-merge-deps.yml changed beyond an action pin or "
                              "version bump. The file is frozen on purpose: revert the edit, or make it "
                              "a deliberate contract change and update this fingerprint in the same PR.")
