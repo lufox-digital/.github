@@ -47,6 +47,16 @@ GH_STUB = r"""#!/usr/bin/env bash
 set -euo pipefail
 d="$STUB_DIR"
 case "$*" in
+  "api graphql "*enabledBy*)
+    # Who armed the request: apply the shipped --jq program to the recorded
+    # request, in the shape GraphQL returns it (#639).
+    echo "$*" >> "$d/armed.calls"
+    case " $* " in *" -F number=1 "*) ;; *) echo "armed read without the PR number" >&2; exit 2 ;; esac
+    prog=""; prev=""
+    for a in "$@"; do [ "$prev" = "--jq" ] && prog="$a"; prev="$a"; done
+    [ -n "$prog" ] || { echo "armed read without --jq" >&2; exit 2; }
+    [ ! -e "$d/armed.fail" ] || { echo "HTTP 502" >&2; exit 1; }
+    jq -r "$prog" <(jq '{data: {repository: {pullRequest: .}}}' "$d/armed.json") ;;
   "api graphql "*isInMergeQueue*)
     # The read-back: apply the shipped --jq program to the recorded pull
     # request, in the shape GraphQL returns it.
@@ -68,15 +78,20 @@ case "$*" in
     total=$(ls "$d"/poll-*.json | wc -l)
     [ "$n" -le "$total" ] || n=$total
     cat "$d/poll-$n.json" ;;
-  "api repos/"*"/rules/branches/"*) cat "$d/rules.json" 2>/dev/null || echo '[]' ;;
+  "api repos/"*"/rules/branches/"*)
+    [ ! -e "$d/rules.fail" ] || { echo "HTTP 403" >&2; exit 1; }
+    cat "$d/rules.json" 2>/dev/null || echo '[]' ;;
   "api repos/"*) echo '{"allow_squash_merge":false,"allow_merge_commit":true,"allow_auto_merge":false}' ;;
   "pr view "*isInMergeQueue*)
     # The real gh refuses this field: `Unknown JSON field: "isInMergeQueue"`.
     echo 'Unknown JSON field: "isInMergeQueue"' >&2; exit 1 ;;
-  "pr view "*) echo false ;;
+  "pr view "*)
+    # Whether a request is armed: until a --disable-auto call succeeds.
+    if [ -e "$d/armed" ] && [ ! -e "$d/disabled" ]; then echo true; else echo false; fi ;;
   "pr merge --disable-auto "*)
-    echo "$* after poll $(cat "$d/graphql.count")" >> "$d/merges"
-    [ ! -e "$d/disable.fail" ] || exit 1 ;;
+    echo "$* after poll $(cat "$d/graphql.count" 2>/dev/null || echo 0)" >> "$d/merges"
+    [ ! -e "$d/disable.fail" ] || exit 1
+    touch "$d/disabled" ;;
   "pr merge "*) echo "$* after poll $(cat "$d/graphql.count")" >> "$d/merges" ;;
   *) echo "unexpected gh call: $*" >&2; exit 2 ;;
 esac
@@ -158,12 +173,16 @@ def select(pages):
                                      check=True, capture_output=True, text=True).stdout)
 
 
-def gate(polls, rules=None, readback=None, fail=()):
+def gate(polls, rules=None, readback=None, fail=(), armed_by=None, armed_reads=None):
     """Run the step script; return (exit code, output, merge calls, polls made).
 
     `rules` is the base branch's rule list, `readback` the pull request as
     the GraphQL read-back returns it after the merge call (default: merged).
-    `fail` names stubbed calls that fail: "readback", "disable".
+    `armed_by` arms an auto-merge request before the run: the `enabledBy`
+    object GraphQL returns for it ({} for an armed request whose actor is not
+    readable). `fail` names stubbed calls that fail: "readback", "disable",
+    "armed". `armed_reads`, a list, receives the calls that read who armed
+    the request.
     """
     script = yq(STEP + " | .run")
     env_block = json.loads(yq(STEP + " | .env | to_json"))
@@ -174,9 +193,16 @@ def gate(polls, rules=None, readback=None, fail=()):
             (stubs / name).chmod(0o755)
         for index, pages in enumerate(polls, start=1):
             (stubs / f"poll-{index}.json").write_text(json.dumps(pages))
-        if rules is not None:
+        if rules == "unreadable":
+            (stubs / "rules.fail").write_text("")
+        elif rules is not None:
             (stubs / "rules.json").write_text(json.dumps(rules))
         (stubs / "readback.json").write_text(json.dumps(readback or MERGED))
+        armed = None
+        if armed_by is not None:
+            (stubs / "armed").write_text("")
+            armed = {"enabledAt": "2026-12-17T00:00:00Z", "enabledBy": armed_by or None}
+        (stubs / "armed.json").write_text(json.dumps({"autoMergeRequest": armed}))
         for name in fail:
             (stubs / f"{name}.fail").write_text("")
         env = {
@@ -193,11 +219,14 @@ def gate(polls, rules=None, readback=None, fail=()):
             "CHECKS_QUERY": env_block["CHECKS_QUERY"],
             "CHECKS_SELECT": env_block["CHECKS_SELECT"],
             "READBACK_QUERY": env_block["READBACK_QUERY"],
+            "ARMED_BY_QUERY": env_block.get("ARMED_BY_QUERY", ""),
         }
         result = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True,
                                 timeout=60)
         merges = (stubs / "merges").read_text().splitlines() if (stubs / "merges").exists() else []
         count = int((stubs / "graphql.count").read_text()) if (stubs / "graphql.count").exists() else 0
+        if armed_reads is not None and (stubs / "armed.calls").exists():
+            armed_reads.extend((stubs / "armed.calls").read_text().splitlines())
         return result.returncode, result.stdout + result.stderr, merges, count
 
 
@@ -389,6 +418,93 @@ class GateTest(unittest.TestCase):
         self.assertEqual((code, len(merges)), (0, 1), output)
         self.assertIn("Added to the merge queue.", output)
         self.assertNotIn("::warning::", output)
+
+
+URL = "https://github.com/lufox-digital/example/pull/1"
+QUEUE = [{"type": "merge_queue"}]
+RENOVATE = {"__typename": "Bot", "login": "renovate"}
+APP = {"__typename": "Bot", "login": "netresearch-project-bot"}
+
+
+class ArmedRequestTest(unittest.TestCase):
+    """A live auto-merge request on a merge-queue branch (#639).
+
+    A request that Renovate or the org App armed enters the queue by itself
+    once the required checks pass, so it is kept and the job ends without
+    polling. Any other request is cleared as before and the job gates on the
+    checks: github-actions armed it (its requests never enter a queue, #411),
+    someone else did, or who armed it could not be read.
+    """
+
+    def assert_kept(self, armed_by, name):
+        reads = []
+        code, output, merges, polls = gate([load("t3x-nr-vault-478")], rules=QUEUE,
+                                           armed_by=armed_by, armed_reads=reads)
+        self.assertEqual((code, merges, polls), (0, [], 0), output)
+        self.assertEqual(len(reads), 1, reads)
+        self.assertIn(f"::notice::Kept the auto-merge request {name} armed", output)
+
+    def assert_cleared_and_gated(self, armed_by, fail=()):
+        code, output, merges, polls = gate([load("t3x-nr-vault-478")], rules=QUEUE,
+                                           armed_by=armed_by, fail=fail)
+        self.assertEqual(code, 0, output)
+        self.assertEqual(merges, [f"pr merge --disable-auto {URL} after poll 0",
+                                  f"pr merge --merge {URL} after poll 1"], output)
+        self.assertIn("Clearing a pre-existing auto-merge request before merging directly.", output)
+        self.assertNotIn("Kept the auto-merge request", output)
+
+    def test_renovate_request_is_kept(self):
+        self.assert_kept(RENOVATE, "renovate")
+
+    def test_app_request_is_kept(self):
+        self.assert_kept(APP, "netresearch-project-bot")
+
+    def test_github_actions_request_is_cleared_as_before(self):
+        self.assert_cleared_and_gated({"__typename": "Bot", "login": "github-actions"})
+
+    def test_request_of_anyone_else_is_cleared_as_before(self):
+        for armed_by in ({"__typename": "User", "login": "renovate"},
+                         {"__typename": "User", "login": "netresearch-project-bot"},
+                         {"__typename": "User", "login": "someone"},
+                         {"__typename": "Bot", "login": "dependabot"},
+                         {"__typename": "Bot", "login": "renovate-approve"},
+                         {}):
+            with self.subTest(armed_by=armed_by):
+                self.assert_cleared_and_gated(armed_by)
+
+    def test_unreadable_author_of_the_request_is_cleared_as_before(self):
+        self.assert_cleared_and_gated(RENOVATE, fail=("armed",))
+
+    def test_without_a_request_the_checks_are_gated_as_before(self):
+        code, output, merges, polls = gate([load("t3x-nr-vault-478")], rules=QUEUE)
+        self.assertEqual((code, merges, polls), (0, [f"pr merge --merge {URL} after poll 1"], 1), output)
+        self.assertNotIn("Kept the auto-merge request", output)
+
+    def test_without_a_merge_queue_nothing_changes(self):
+        # No queue on the base branch: a Renovate request is cleared and the
+        # checks gated as before, and who armed it is not even read.
+        for rules in (None, [{"type": "required_status_checks"}]):
+            with self.subTest(rules=rules):
+                reads = []
+                code, output, merges, polls = gate([load("t3x-nr-vault-478")], rules=rules,
+                                                   armed_by=RENOVATE, armed_reads=reads)
+                self.assertEqual(code, 0, output)
+                self.assertEqual(merges, [f"pr merge --disable-auto {URL} after poll 0",
+                                          f"pr merge --merge {URL} after poll 1"], output)
+                self.assertEqual(reads, [])
+
+    def test_unreadable_branch_rules_change_nothing(self):
+        # A queue that cannot be proven is not a queue to rely on.
+        reads = []
+        code, output, merges, polls = gate([load("t3x-nr-vault-478")], rules="unreadable",
+                                           armed_by=RENOVATE, armed_reads=reads)
+        self.assertEqual(code, 0, output)
+        self.assertEqual(merges[0], f"pr merge --disable-auto {URL} after poll 0", output)
+        self.assertEqual(reads, [])
+
+    def test_query_reads_who_armed_the_request(self):
+        query = " ".join(json.loads(yq(STEP + " | .env | to_json")).get("ARMED_BY_QUERY", "").split())
+        self.assertIn("autoMergeRequest { enabledBy { __typename login } }", query)
 
 
 if __name__ == "__main__":

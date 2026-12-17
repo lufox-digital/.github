@@ -38,14 +38,15 @@ class ContractTest(unittest.TestCase):
     # pull_request_target (the org Actions policy allows only that event for
     # this file), and the template-sync pull requests of
     # netresearch-project-bot[bot] it approves, and the org App secrets
-    # the self trigger mints its merge token from (#679); action pin bumps
-    # are left out of it. The caller permission contract is
+    # the self trigger mints its merge token from (#679), and the
+    # auto-merge request of Renovate or the org App it keeps on a merge-queue
+    # branch (#639); action pin bumps are left out of it. The caller permission contract is
     # checked by test-permissions.sh.
     def test_legacy_reusable_is_unchanged(self):
         root = Path(__file__).resolve().parents[3]
         legacy = root / ".github/workflows/auto-merge-deps.yml"
         self.assertEqual(fingerprint(legacy.read_bytes()),
-                         "c6ff19d6fd3f102323337db7b65a31ff912412b4ea793e699a2d6a6b0bec4a22",
+                         "bf6a6dc78a7289551fdf7cec2b0ac30f925a12b6c9d4b11f9cee248ceb0af513",
                          msg=".github/workflows/auto-merge-deps.yml changed beyond an action pin or "
                              "version bump. The file is frozen on purpose: revert the edit, or make it "
                              "a deliberate contract change and update this fingerprint in the same PR.")
