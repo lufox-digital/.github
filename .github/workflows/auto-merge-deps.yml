@@ -276,6 +276,8 @@ jobs:
           STRATEGY_OVERRIDE: ${{ inputs.merge-strategy }}
           CHECKS_TIMEOUT_MINUTES: ${{ inputs.checks-timeout-minutes || 15 }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
+          # Whether GH_TOKEN is the merge App's token rather than GITHUB_TOKEN.
+          APP_TOKEN: ${{ steps.app-token.outcome == 'success' && steps.app-token.outputs.token != '' }}
           # Every check run and commit status on the head commit, each check
           # run with the workflow run that produced it. `gh pr checks` cannot
           # be used for this: it keeps one entry per name, chosen by start
@@ -504,7 +506,8 @@ jobs:
             # without a queue: the required checks, not every check. A
             # request armed by github-actions never becomes a queue entry
             # (#411), so it is cleared below like one armed by anyone else or
-            # one whose author cannot be read.
+            # one whose author cannot be read. When nothing is armed, the
+            # request is armed here with the App token (see "none" below).
             #
             # Like the native path, the request is kept only where the branch
             # is proven to require checks, by its rules or by its classic
@@ -524,15 +527,46 @@ jobs:
             if [ "$QUEUE_GATE" = "true" ] &&
                ARMED_BY=$(gh api graphql -f owner="${REPO%%/*}" -f repo="${REPO#*/}" \
                  -F number="$PR_NUMBER" -f query="$ARMED_BY_QUERY" \
-                 --jq '.data.repository.pullRequest.autoMergeRequest.enabledBy // {} | "\(.__typename)/\(.login)"' \
+                 --jq '.data.repository.pullRequest.autoMergeRequest | if . == null then "none" else (.enabledBy // {} | "\(.__typename)/\(.login)") end' \
                  2>/dev/null); then
               case "$ARMED_BY" in
                 Bot/renovate|Bot/netresearch-project-bot)
                   echo "::notice::Kept the auto-merge request ${ARMED_BY#Bot/} armed - GitHub adds the pull request to the merge queue once its required checks pass. Approved, not waited on here."
                   exit 0
                   ;;
+                none)
+                  # Nothing armed: Renovate leaves majors and deps-no-automerge
+                  # updates to a person, who releases them by removing the
+                  # label (#639). Arm the request here, with the App token: a
+                  # request armed with GITHUB_TOKEN never becomes a queue entry
+                  # (#411), so without the App token this path waits below as
+                  # before. The hold labels are read once more right before
+                  # arming. A failed read, arm or read-back falls through to
+                  # the wait below, which also clears a request armed here.
+                  if [ "$APP_TOKEN" = "true" ]; then
+                    if ! HOLD_NOW=$(gh pr view "$PR_URL" --json labels \
+                           --jq '[.labels[].name | select(. == "deps-no-automerge" or . == "deps-major")] | join(", ")' \
+                           2>/dev/null); then
+                      echo "Could not read the labels again - gating on the checks here instead."
+                    elif [ -n "$HOLD_NOW" ]; then
+                      echo "::notice::Labelled $HOLD_NOW before auto-merge was armed - approved, not merged."
+                      exit 0
+                    elif gh pr merge --auto "$STRATEGY" "$PR_URL" 2>"$RUNNER_TEMP/arm.err" &&
+                         ARMED=$(gh api graphql -f owner="${REPO%%/*}" -f repo="${REPO#*/}" \
+                           -F number="$PR_NUMBER" -f query="$READBACK_QUERY" \
+                           --jq '.data.repository.pullRequest | if .state == "MERGED" then "merged" elif .isInMergeQueue then "queued" elif .autoMergeRequest != null then "armed" else "open" end' \
+                           2>/dev/null) &&
+                         [ -n "$ARMED" ] && [ "$ARMED" != "open" ]; then
+                      echo "::notice::Auto-merge armed with the App token ($ARMED) - GitHub adds the pull request to the merge queue once its required checks pass. Approved, not waited on here."
+                      exit 0
+                    else
+                      sed 's/^/  /' "$RUNNER_TEMP/arm.err" >&2 || true
+                      echo "::notice::Arming auto-merge with the App token did not take - gating on the checks here instead."
+                    fi
+                  fi
+                  ;;
                 *)
-                  # Anyone else, or nobody: cleared below as before.
+                  # Anyone else: cleared below as before.
                   ;;
               esac
             fi

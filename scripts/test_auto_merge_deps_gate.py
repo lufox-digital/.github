@@ -44,6 +44,7 @@ PROCEED = "steps.labels.outputs.proceed == 'true'"
 APP_CONFIGURED = expression('.jobs.auto-merge.env.MERGE_APP_CONFIGURED')
 MINT_APP_ID = expression('.jobs.auto-merge.steps[] | select(.name == "Mint merge token") | .with.app-id')
 MINT_KEY = expression('.jobs.auto-merge.steps[] | select(.name == "Mint merge token") | .with.private-key')
+APP_TOKEN = expression('.jobs.auto-merge.steps[] | select(.name == "Enable auto-merge") | .env.APP_TOKEN')
 
 
 
@@ -62,7 +63,7 @@ def value(text: str, context: dict):
     text = re.sub(r"!(?!=)", " not ", text)
     # Hyphenated names outside the quoted strings.
     for name in ("update-type", "package-ecosystem", "safe-updates-only",
-                 "merge-app-id", "merge-app-private-key"):
+                 "merge-app-id", "merge-app-private-key", "app-token"):
         text = text.replace(f".{name}", "." + name.replace("-", "_"))
     return walk(ast.parse(text.strip(), mode="eval").body, context)
 
@@ -346,6 +347,18 @@ class MergeTokenTest(unittest.TestCase):
 
     def test_without_any_app_secret_the_merge_uses_github_token(self):
         self.assertIs(self.token()[0], False)
+
+    def test_app_token_flag_needs_a_minted_token(self):
+        # The merge step arms a request on a merge-queue branch only with the
+        # App token (#639); a GITHUB_TOKEN request never queues (#411).
+        def flag(outcome, token):
+            return value(APP_TOKEN, {"steps": {"app_token": {"outcome": outcome,
+                                                             "outputs": {"token": token}}}})
+        self.assertIs(flag("success", "ghs_x"), True)
+        self.assertIs(flag("failure", ""), False)
+        self.assertIs(flag("skipped", ""), False)
+        self.assertIs(flag("", ""), False)
+        self.assertIs(flag("success", ""), False)
 
     def test_an_id_without_a_key_is_not_configured(self):
         self.assertIs(self.token(PROJECT_APP_ID="org-id")[0], False)
