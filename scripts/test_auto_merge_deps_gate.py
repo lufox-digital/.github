@@ -45,6 +45,7 @@ APP_CONFIGURED = expression('.jobs.auto-merge.env.MERGE_APP_CONFIGURED')
 MINT_APP_ID = expression('.jobs.auto-merge.steps[] | select(.name == "Mint merge token") | .with.app-id')
 MINT_KEY = expression('.jobs.auto-merge.steps[] | select(.name == "Mint merge token") | .with.private-key')
 APP_TOKEN = expression('.jobs.auto-merge.steps[] | select(.name == "Enable auto-merge") | .env.APP_TOKEN')
+APP_SLUG = expression('.jobs.auto-merge.steps[] | select(.name == "Enable auto-merge") | .env.APP_SLUG')
 
 
 
@@ -63,7 +64,7 @@ def value(text: str, context: dict):
     text = re.sub(r"!(?!=)", " not ", text)
     # Hyphenated names outside the quoted strings.
     for name in ("update-type", "package-ecosystem", "safe-updates-only",
-                 "merge-app-id", "merge-app-private-key", "app-token"):
+                 "merge-app-id", "merge-app-private-key", "app-token", "app-slug"):
         text = text.replace(f".{name}", "." + name.replace("-", "_"))
     return walk(ast.parse(text.strip(), mode="eval").body, context)
 
@@ -359,6 +360,11 @@ class MergeTokenTest(unittest.TestCase):
         self.assertIs(flag("skipped", ""), False)
         self.assertIs(flag("", ""), False)
         self.assertIs(flag("success", ""), False)
+
+    def test_app_slug_is_the_minting_apps(self):
+        # The login of the requests the App arms; the merge step keeps those (#639).
+        self.assertEqual(value(APP_SLUG, {"steps": {"app_token": {"outputs": {"app_slug": "caller-app"}}}}),
+                         "caller-app")
 
     def test_an_id_without_a_key_is_not_configured(self):
         self.assertIs(self.token(PROJECT_APP_ID="org-id")[0], False)

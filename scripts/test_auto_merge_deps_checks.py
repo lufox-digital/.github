@@ -48,15 +48,13 @@ set -euo pipefail
 d="$STUB_DIR"
 case "$*" in
   "api graphql "*enabledBy*)
-    # Who armed the request: apply the shipped --jq program to the recorded
-    # request, in the shape GraphQL returns it (#639).
-    echo "$*" >> "$d/armed.calls"
-    case " $* " in *" -F number=1 "*) ;; *) echo "armed read without the PR number" >&2; exit 2 ;; esac
-    prog=""; prev=""
-    for a in "$@"; do [ "$prev" = "--jq" ] && prog="$a"; prev="$a"; done
-    [ -n "$prog" ] || { echo "armed read without --jq" >&2; exit 2; }
-    [ ! -e "$d/armed.fail" ] || { echo "HTTP 502" >&2; exit 1; }
-    jq -r "$prog" <(jq '{data: {repository: {pullRequest: .}}}' "$d/armed.json") ;;
+    # The pull request as PR_STATE_QUERY reads it (#639), from pr_state.json,
+    # which the arm and clear calls below change as GitHub would.
+    echo "$*" | head -1 >> "$d/state.calls"
+    case " $* " in *" -F number=1 "*) ;; *) echo "state read without the PR number" >&2; exit 2 ;; esac
+    [ ! -e "$d/state.fail" ] || { echo "HTTP 502" >&2; exit 1; }
+    if [ -e "$d/armed_once" ] && [ -e "$d/state_after_arm.fail" ]; then echo "HTTP 502" >&2; exit 1; fi
+    jq '{data: {repository: {pullRequest: .}}}' "$d/pr_state.json" ;;
   "api graphql "*isInMergeQueue*)
     # The read-back: apply the shipped --jq program to the recorded pull
     # request, in the shape GraphQL returns it.
@@ -96,16 +94,18 @@ case "$*" in
     for a in "$@"; do [ "$prev" = "--jq" ] && prog="$a"; prev="$a"; done
     jq -r "$prog" "$d/labels.json" ;;
   "pr view "*)
-    # Whether a request is armed: until a --disable-auto call succeeds.
-    if [ -e "$d/armed" ] && [ ! -e "$d/disabled" ]; then echo true; else echo false; fi ;;
+    # Whether a request is armed, from pr_state.json.
+    jq '.autoMergeRequest != null' "$d/pr_state.json" ;;
   "pr merge --disable-auto "*)
     echo "$* after poll $(cat "$d/graphql.count" 2>/dev/null || echo 0)" >> "$d/merges"
     [ ! -e "$d/disable.fail" ] || exit 1
-    touch "$d/disabled" ;;
+    [ ! -e "$d/disable_noop.fail" ] || exit 0
+    jq '.autoMergeRequest = null' "$d/pr_state.json" > "$d/pr_state.tmp"
+    mv "$d/pr_state.tmp" "$d/pr_state.json" ;;
   "pr merge --auto "*)
     echo "$* after poll $(cat "$d/graphql.count" 2>/dev/null || echo 0)" >> "$d/merges"
     [ ! -e "$d/arm.fail" ] || { echo "arm refused" >&2; exit 1; }
-    touch "$d/armed"; rm -f "$d/disabled" ;;
+    cp "$d/after_arm.json" "$d/pr_state.json"; touch "$d/armed_once" ;;
   "pr merge "*) echo "$* after poll $(cat "$d/graphql.count")" >> "$d/merges" ;;
   *) echo "unexpected gh call: $*" >&2; exit 2 ;;
 esac
@@ -187,21 +187,32 @@ def select(pages):
                                      check=True, capture_output=True, text=True).stdout)
 
 
-def gate(polls, rules=None, readback=None, fail=(), armed_by=None, armed_reads=None, protection=None,
-         app_token=False, labels=()):
+PR_STATE = {"state": "OPEN", "isInMergeQueue": False, "mergeStateStatus": "BLOCKED",
+            "reviewDecision": "APPROVED", "autoMergeRequest": None,
+            "reviewThreads": {"pageInfo": {"hasNextPage": False}, "nodes": []},
+            "timelineItems": {"nodes": []}}
+APP_ARMED = {"enabledAt": "2026-12-17T00:00:00Z",
+             "enabledBy": {"__typename": "Bot", "login": "netresearch-project-bot"}}
+
+
+def gate(polls, rules=None, readback=None, fail=(), armed_by=None, state_reads=None, protection=None,
+         app_token=False, app_slug="", labels=(), pr_state=None, released_by=None, after_arm=None):
     """Run the step script; return (exit code, output, merge calls, polls made).
 
-    `rules` is the base branch's rule list, `readback` the pull request as
-    the GraphQL read-back returns it after the merge call (default: merged).
-    `armed_by` arms an auto-merge request before the run: the `enabledBy`
-    object GraphQL returns for it ({} for an armed request whose actor is not
-    readable). `fail` names stubbed calls that fail: "readback", "disable",
-    "armed". `armed_reads`, a list, receives the calls that read who armed
-    the request. `protection` is the classic branch protection; without it
-    reading the protection fails, as it does for a token without admin rights.
-    `app_token` says GH_TOKEN is the merge App's token; `labels` are the
-    labels the read right before arming returns ("labels" in `fail` fails it,
-    "arm" fails the arming call).
+    rules is the base branch's rule list, readback the pull request as the
+    GraphQL read-back returns it after the merge call (default: merged).
+    armed_by arms an auto-merge request before the run: the enabledBy object
+    GraphQL returns for it ({} for an armed request whose actor is not
+    readable). pr_state overrides fields of PR_STATE, the pull request as
+    PR_STATE_QUERY reads it; released_by is the __typename of the account that
+    removed deps-no-automerge (none removed it when None); after_arm overrides
+    fields of the state an arm call leaves (armed by the App, BLOCKED).
+    fail names stubbed calls that fail: "readback", "disable", "state",
+    "labels", "arm". state_reads, a list, receives the PR_STATE_QUERY calls.
+    protection is the classic branch protection; without it reading the
+    protection fails, as it does for a token without admin rights. app_token
+    says GH_TOKEN is the merge App's token and app_slug is that App's slug;
+    labels are the labels the read right before arming returns.
     """
     script = yq(STEP + " | .run")
     env_block = json.loads(yq(STEP + " | .env | to_json"))
@@ -220,11 +231,17 @@ def gate(polls, rules=None, readback=None, fail=(), armed_by=None, armed_reads=N
         if protection is not None:
             (stubs / "protection.json").write_text(json.dumps(protection))
         (stubs / "labels.json").write_text(json.dumps({"labels": [{"name": n} for n in labels]}))
-        armed = None
+        state = copy.deepcopy(PR_STATE)
         if armed_by is not None:
-            (stubs / "armed").write_text("")
-            armed = {"enabledAt": "2026-12-17T00:00:00Z", "enabledBy": armed_by or None}
-        (stubs / "armed.json").write_text(json.dumps({"autoMergeRequest": armed}))
+            state["autoMergeRequest"] = {"enabledAt": "2026-12-17T00:00:00Z", "enabledBy": armed_by or None}
+        if released_by is not None:
+            state["timelineItems"]["nodes"].append(
+                {"label": {"name": "deps-no-automerge"}, "actor": {"__typename": released_by}})
+        state.update(pr_state or {})
+        (stubs / "pr_state.json").write_text(json.dumps(state))
+        armed = dict(copy.deepcopy(state), autoMergeRequest=APP_ARMED, mergeStateStatus="BLOCKED")
+        armed.update(after_arm or {})
+        (stubs / "after_arm.json").write_text(json.dumps(armed))
         for name in fail:
             (stubs / f"{name}.fail").write_text("")
         env = {
@@ -238,18 +255,18 @@ def gate(polls, rules=None, readback=None, fail=(), armed_by=None, armed_reads=N
             "STRATEGY_OVERRIDE": "",
             "CHECKS_TIMEOUT_MINUTES": "1",
             "PR_NUMBER": "1",
-            "CHECKS_QUERY": env_block["CHECKS_QUERY"],
-            "CHECKS_SELECT": env_block["CHECKS_SELECT"],
-            "READBACK_QUERY": env_block["READBACK_QUERY"],
-            "ARMED_BY_QUERY": env_block.get("ARMED_BY_QUERY", ""),
             "APP_TOKEN": "true" if app_token else "false",
+            "APP_SLUG": app_slug,
         }
+        for name in ("CHECKS_QUERY", "CHECKS_SELECT", "READBACK_QUERY", "PR_STATE_QUERY",
+                     "ARMED_BY_SELECT", "RELEASED_SELECT", "STATE_SELECT"):
+            env[name] = env_block.get(name, "")
         result = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True,
                                 timeout=60)
         merges = (stubs / "merges").read_text().splitlines() if (stubs / "merges").exists() else []
         count = int((stubs / "graphql.count").read_text()) if (stubs / "graphql.count").exists() else 0
-        if armed_reads is not None and (stubs / "armed.calls").exists():
-            armed_reads.extend((stubs / "armed.calls").read_text().splitlines())
+        if state_reads is not None and (stubs / "state.calls").exists():
+            state_reads.extend((stubs / "state.calls").read_text().splitlines())
         return result.returncode, result.stdout + result.stderr, merges, count
 
 
@@ -449,49 +466,87 @@ QUEUE_ONLY = [{"type": "merge_queue"}]
 CLASSIC_CHECKS = {"required_status_checks": {"contexts": ["ci / All CI checks"], "checks": []}}
 RENOVATE = {"__typename": "Bot", "login": "renovate"}
 APP = {"__typename": "Bot", "login": "netresearch-project-bot"}
+ACTIONS = {"__typename": "Bot", "login": "github-actions"}
+SLUG = "netresearch-project-bot"
+CLEAR = f"pr merge --disable-auto {URL} after poll 0"
+ARM = f"pr merge --auto --merge {URL} after poll 0"
+POLLED_MERGE = f"pr merge --merge {URL} after poll 1"
+# States in which an armed request does not leave by itself (#585).
+HELD = {"CLEAN": {"mergeStateStatus": "CLEAN"},
+        "UNSTABLE": {"mergeStateStatus": "UNSTABLE"},
+        "BEHIND": {"mergeStateStatus": "BEHIND"},
+        "DIRTY": {"mergeStateStatus": "DIRTY"},
+        "UNKNOWN": {"mergeStateStatus": "UNKNOWN"},
+        "review required": {"reviewDecision": "REVIEW_REQUIRED"},
+        "changes requested": {"reviewDecision": "CHANGES_REQUESTED"},
+        "unresolved conversation": {"reviewThreads": {"pageInfo": {"hasNextPage": False},
+                                                      "nodes": [{"isResolved": True}, {"isResolved": False}]}},
+        "more conversations than read": {"reviewThreads": {"pageInfo": {"hasNextPage": True},
+                                                           "nodes": [{"isResolved": True}]}}}
+
+
+def run(**kw):
+    kw.setdefault("rules", QUEUE)
+    return gate([load("t3x-nr-vault-478")], **kw)
 
 
 class ArmedRequestTest(unittest.TestCase):
     """A live auto-merge request on a merge-queue branch (#639).
 
-    A request that Renovate or the org App armed enters the queue by itself
-    once the required checks pass, so it is kept and the job ends without
-    polling. Any other request is cleared as before and the job gates on the
-    checks: github-actions armed it (its requests never enter a queue, #411),
-    someone else did, or who armed it could not be read.
+    A request that Renovate or the App that minted the job's token armed is
+    kept while it waits for the checks or is queued, so the job ends without
+    polling. Any other request, and one held by something other than checks,
+    is cleared as before and the job gates on the checks.
     """
 
-    def assert_kept(self, armed_by, name, rules=QUEUE, protection=None):
+    def assert_kept(self, armed_by, name, word="waiting", **kw):
         reads = []
-        code, output, merges, polls = gate([load("t3x-nr-vault-478")], rules=rules,
-                                           armed_by=armed_by, armed_reads=reads,
-                                           protection=protection)
+        code, output, merges, polls = run(armed_by=armed_by, state_reads=reads, **kw)
         self.assertEqual((code, merges, polls), (0, [], 0), output)
-        self.assertEqual(len(reads), 1, reads)
-        self.assertIn(f"::notice::Kept the auto-merge request {name} armed", output)
+        self.assertGreaterEqual(len(reads), 1, reads)
+        self.assertIn(f"::notice::Kept the auto-merge request {name} armed ({word})", output)
 
-    def assert_cleared_and_gated(self, armed_by, fail=()):
-        # With the App token, so a request that is cleared is not armed anew.
-        code, output, merges, polls = gate([load("t3x-nr-vault-478")], rules=QUEUE,
-                                           armed_by=armed_by, fail=fail, app_token=True)
+    def assert_cleared_and_gated(self, armed_by, **kw):
+        # With the App token and a released update, so a request that is
+        # cleared here is not armed anew unless the case says so.
+        kw.setdefault("app_token", True)
+        kw.setdefault("app_slug", SLUG)
+        kw.setdefault("released_by", "User")
+        code, output, merges, polls = run(armed_by=armed_by, **kw)
         self.assertEqual(code, 0, output)
-        self.assertEqual(merges, [f"pr merge --disable-auto {URL} after poll 0",
-                                  f"pr merge --merge {URL} after poll 1"], output)
+        self.assertEqual(merges, [CLEAR, POLLED_MERGE], output)
         self.assertIn("Clearing a pre-existing auto-merge request before merging directly.", output)
         self.assertNotIn("Kept the auto-merge request", output)
+        return output
 
     def test_renovate_request_is_kept(self):
         self.assert_kept(RENOVATE, "renovate")
 
+    def test_queued_request_is_kept(self):
+        self.assert_kept(RENOVATE, "renovate", word="queued", pr_state={"isInMergeQueue": True})
+
     def test_app_request_is_kept(self):
-        self.assert_kept(APP, "netresearch-project-bot")
+        self.assert_kept(APP, SLUG, app_slug=SLUG)
+
+    def test_request_of_a_callers_own_app_is_kept(self):
+        self.assert_kept({"__typename": "Bot", "login": "caller-app"}, "caller-app", app_slug="caller-app")
+
+    def test_app_request_without_a_minted_slug_is_cleared(self):
+        self.assert_cleared_and_gated(APP, app_slug="", app_token=False)
+
+    def test_request_held_by_something_other_than_checks_is_cleared(self):
+        for name, state in HELD.items():
+            for armed_by in (RENOVATE, APP):
+                with self.subTest(state=name, armed_by=armed_by["login"]):
+                    output = self.assert_cleared_and_gated(armed_by, pr_state=state)
+                    self.assertIn("is not waiting on the checks", output)
 
     def test_github_actions_request_is_cleared_as_before(self):
-        self.assert_cleared_and_gated({"__typename": "Bot", "login": "github-actions"})
+        self.assert_cleared_and_gated(ACTIONS, released_by=None)
 
     def test_request_of_anyone_else_is_cleared_as_before(self):
         for armed_by in ({"__typename": "User", "login": "renovate"},
-                         {"__typename": "User", "login": "netresearch-project-bot"},
+                         {"__typename": "User", "login": SLUG},
                          {"__typename": "User", "login": "someone"},
                          {"__typename": "Bot", "login": "dependabot"},
                          {"__typename": "Bot", "login": "renovate-approve"},
@@ -499,35 +554,24 @@ class ArmedRequestTest(unittest.TestCase):
             with self.subTest(armed_by=armed_by):
                 self.assert_cleared_and_gated(armed_by)
 
-    def test_unreadable_author_of_the_request_is_cleared_as_before(self):
-        self.assert_cleared_and_gated(RENOVATE, fail=("armed",))
+    def test_unreadable_pull_request_is_cleared_as_before(self):
+        self.assert_cleared_and_gated(RENOVATE, fail=("state",))
 
     def test_without_a_request_the_checks_are_gated_as_before(self):
-        code, output, merges, polls = gate([load("t3x-nr-vault-478")], rules=QUEUE)
-        self.assertEqual((code, merges, polls), (0, [f"pr merge --merge {URL} after poll 1"], 1), output)
+        code, output, merges, polls = run()
+        self.assertEqual((code, merges, polls), (0, [POLLED_MERGE], 1), output)
         self.assertNotIn("Kept the auto-merge request", output)
 
     def test_without_a_merge_queue_nothing_changes(self):
         # No queue on the base branch: a Renovate request is cleared and the
-        # checks gated as before, and who armed it is not even read.
-        for rules in (None, [{"type": "required_status_checks"}]):
+        # checks gated as before, and the pull request is not even read.
+        for rules in (None, [{"type": "required_status_checks"}], "unreadable"):
             with self.subTest(rules=rules):
                 reads = []
-                code, output, merges, polls = gate([load("t3x-nr-vault-478")], rules=rules,
-                                                   armed_by=RENOVATE, armed_reads=reads)
+                code, output, merges, polls = run(rules=rules, armed_by=RENOVATE, state_reads=reads)
                 self.assertEqual(code, 0, output)
-                self.assertEqual(merges, [f"pr merge --disable-auto {URL} after poll 0",
-                                          f"pr merge --merge {URL} after poll 1"], output)
+                self.assertEqual(merges, [CLEAR, POLLED_MERGE], output)
                 self.assertEqual(reads, [])
-
-    def test_unreadable_branch_rules_change_nothing(self):
-        # A queue that cannot be proven is not a queue to rely on.
-        reads = []
-        code, output, merges, polls = gate([load("t3x-nr-vault-478")], rules="unreadable",
-                                           armed_by=RENOVATE, armed_reads=reads)
-        self.assertEqual(code, 0, output)
-        self.assertEqual(merges[0], f"pr merge --disable-auto {URL} after poll 0", output)
-        self.assertEqual(reads, [])
 
     def test_classic_required_checks_on_a_queue_keep_the_request(self):
         self.assert_kept(RENOVATE, "renovate", rules=QUEUE_ONLY, protection=CLASSIC_CHECKS)
@@ -540,105 +584,121 @@ class ArmedRequestTest(unittest.TestCase):
         for protection in (None, empty, {}):
             with self.subTest(protection=protection):
                 reads = []
-                code, output, merges, polls = gate([load("t3x-nr-vault-478")], rules=QUEUE_ONLY,
-                                                   armed_by=RENOVATE, armed_reads=reads,
-                                                   protection=protection)
+                code, output, merges, polls = run(rules=QUEUE_ONLY, armed_by=RENOVATE,
+                                                  state_reads=reads, protection=protection)
                 self.assertEqual(code, 0, output)
-                self.assertEqual(merges, [f"pr merge --disable-auto {URL} after poll 0",
-                                          f"pr merge --merge {URL} after poll 1"], output)
+                self.assertEqual(merges, [CLEAR, POLLED_MERGE], output)
                 self.assertEqual(reads, [])
 
-    def test_query_reads_who_armed_the_request(self):
-        query = " ".join(json.loads(yq(STEP + " | .env | to_json")).get("ARMED_BY_QUERY", "").split())
+    def test_query_reads_who_armed_and_who_released(self):
+        query = " ".join(json.loads(yq(STEP + " | .env | to_json")).get("PR_STATE_QUERY", "").split())
         self.assertIn("autoMergeRequest { enabledBy { __typename login } }", query)
-
-
-ARMED_STATE = {"state": "OPEN", "isInMergeQueue": False, "mergeStateStatus": "BLOCKED",
-               "autoMergeRequest": {"enabledAt": "2026-12-17T00:00:00Z"}}
-OPEN_STATE = dict(ARMED_STATE, autoMergeRequest=None)
+        self.assertIn("... on UnlabeledEvent { label { name } actor { __typename } }", query)
+        self.assertIn("itemTypes: [UNLABELED_EVENT]", query)
 
 
 class ArmWithAppTest(unittest.TestCase):
-    """Nothing armed on a merge-queue branch with proven required checks (#639).
+    """A person released the update on a merge-queue branch (#639).
 
-    With the App token the job arms a request itself, after the approval and
-    a last read of the hold labels, reads it back and ends without polling.
-    With only GITHUB_TOKEN (#411), or when a read, the arming or the
-    read-back fails, it waits for the checks as before.
+    A user account removed deps-no-automerge or deps-major and nothing, or
+    only a github-actions request (#411), is armed. With the App token the job
+    arms a request itself after a last read of the hold labels, reads the pull
+    request back and ends while the request waits for the checks. Every other
+    update, and every failed read or call, waits for the checks as before.
     """
 
-    ARM = f"pr merge --auto --merge {URL} after poll 0"
-    POLLED_MERGE = f"pr merge --merge {URL} after poll 1"
-
-    def run_gate(self, **kw):
-        kw.setdefault("rules", QUEUE)
+    def arm(self, **kw):
         kw.setdefault("app_token", True)
-        return gate([load("t3x-nr-vault-478")], **kw)
+        kw.setdefault("app_slug", SLUG)
+        kw.setdefault("released_by", "User")
+        return run(**kw)
 
-    def test_app_token_arms_and_ends(self):
-        for readback, word in ((ARMED_STATE, "armed"),
-                               (dict(OPEN_STATE, isInMergeQueue=True), "queued"),
-                               (MERGED, "merged")):
+    def test_released_update_is_armed(self):
+        for after, word in (({}, "waiting"), ({"isInMergeQueue": True}, "queued"),
+                            ({"state": "MERGED"}, "merged")):
             with self.subTest(word=word):
-                code, output, merges, polls = self.run_gate(readback=readback)
-                self.assertEqual((code, merges, polls), (0, [self.ARM], 0), output)
+                code, output, merges, polls = self.arm(after_arm=after)
+                self.assertEqual((code, merges, polls), (0, [ARM], 0), output)
                 self.assertIn(f"::notice::Auto-merge armed with the App token ({word})", output)
 
     def test_classic_required_checks_arm_too(self):
-        code, output, merges, polls = self.run_gate(rules=QUEUE_ONLY, protection=CLASSIC_CHECKS,
-                                                    readback=ARMED_STATE)
-        self.assertEqual((code, merges, polls), (0, [self.ARM], 0), output)
+        code, output, merges, polls = self.arm(rules=QUEUE_ONLY, protection=CLASSIC_CHECKS)
+        self.assertEqual((code, merges, polls), (0, [ARM], 0), output)
+
+    def test_update_nobody_released_waits_as_before(self):
+        # A minor or patch Renovate did not arm, a Dependabot update, or a
+        # label a bot removed: the wait also holds it for checks that are
+        # not required, such as renovate/stability-days.
+        for released_by in (None, "Bot"):
+            with self.subTest(released_by=released_by):
+                code, output, merges, polls = self.arm(released_by=released_by)
+                self.assertEqual((code, merges, polls), (0, [POLLED_MERGE], 1), output)
+                self.assertNotIn("Auto-merge armed", output)
 
     def test_github_token_only_waits_as_before(self):
-        code, output, merges, polls = self.run_gate(app_token=False)
-        self.assertEqual((code, merges, polls), (0, [self.POLLED_MERGE], 1), output)
-        self.assertNotIn("Auto-merge armed", output)
+        code, output, merges, polls = self.arm(app_token=False, app_slug="")
+        self.assertEqual((code, merges, polls), (0, [POLLED_MERGE], 1), output)
 
     def test_hold_label_read_again_stops_before_arming(self):
         for label in ("deps-no-automerge", "deps-major"):
             with self.subTest(label=label):
-                code, output, merges, polls = self.run_gate(labels=["dependencies", label],
-                                                            readback=ARMED_STATE)
+                code, output, merges, polls = self.arm(labels=["dependencies", label])
                 self.assertEqual((code, merges, polls), (0, [], 0), output)
                 self.assertIn(f"::notice::Labelled {label} before auto-merge was armed", output)
 
     def test_failed_label_read_waits_as_before(self):
-        code, output, merges, polls = self.run_gate(fail=("labels",))
-        self.assertEqual((code, merges, polls), (0, [self.POLLED_MERGE], 1), output)
+        code, output, merges, polls = self.arm(fail=("labels",))
+        self.assertEqual((code, merges, polls), (0, [POLLED_MERGE], 1), output)
         self.assertIn("Could not read the labels again", output)
 
     def test_refused_arming_waits_as_before(self):
-        code, output, merges, polls = self.run_gate(fail=("arm",))
-        self.assertEqual((code, merges, polls), (0, [self.ARM, self.POLLED_MERGE], 1), output)
-        self.assertIn("did not take - gating on the checks here instead", output)
+        code, output, merges, polls = self.arm(fail=("arm",))
+        self.assertEqual((code, merges, polls), (0, [ARM, POLLED_MERGE], 1), output)
+        self.assertIn("Arming auto-merge with the App token was refused", output)
         self.assertIn("arm refused", output)
 
-    def test_read_back_without_a_request_clears_and_waits(self):
-        # The arm call reported success, but nothing is armed or queued: the
-        # wait below clears whatever the call left and gates on the checks.
-        code, output, merges, polls = self.run_gate(readback=OPEN_STATE)
-        self.assertEqual(code, 0, output)
-        self.assertEqual(merges, [self.ARM, f"pr merge --disable-auto {URL} after poll 0",
-                                  self.POLLED_MERGE], output)
-        self.assertIn("did not take", output)
+    def test_armed_request_held_by_something_else_is_cleared_and_waits(self):
+        for name, state in HELD.items():
+            with self.subTest(state=name):
+                code, output, merges, polls = self.arm(after_arm=state)
+                self.assertEqual(code, 0, output)
+                self.assertEqual(merges, [ARM, CLEAR, POLLED_MERGE], output)
+                self.assertIn("Auto-merge armed with the App token is not waiting on the checks", output)
 
     def test_failed_read_back_clears_and_waits(self):
-        code, output, merges, polls = self.run_gate(fail=("readback",))
+        code, output, merges, polls = self.arm(fail=("state_after_arm",))
         self.assertEqual(code, 0, output)
-        self.assertEqual(merges, [self.ARM, f"pr merge --disable-auto {URL} after poll 0",
-                                  self.POLLED_MERGE], output)
-        self.assertNotIn("Auto-merge armed", output)
+        self.assertEqual(merges, [ARM, CLEAR, POLLED_MERGE], output)
+        self.assertIn("not waiting on the checks (held: unreadable)", output)
+
+    def test_github_actions_request_is_cleared_and_armed_anew(self):
+        code, output, merges, polls = self.arm(armed_by=ACTIONS)
+        self.assertEqual((code, merges, polls), (0, [CLEAR, ARM], 0), output)
+        self.assertIn("::notice::Auto-merge armed with the App token (waiting)", output)
+
+    def test_github_actions_request_that_cannot_be_cleared_is_not_armed(self):
+        code, output, merges, polls = self.arm(armed_by=ACTIONS, fail=("disable",))
+        self.assertEqual(code, 0, output)
+        self.assertNotIn(ARM, merges, output)
+        self.assertIn("Auto-merge request could not be cleared - approved, not merged.", output)
+
+    def test_github_actions_request_that_stays_armed_is_not_armed_anew(self):
+        # The clear call reports success but the request is still there.
+        code, output, merges, polls = self.arm(armed_by=ACTIONS, fail=("disable_noop",))
+        self.assertEqual(code, 0, output)
+        self.assertNotIn(ARM, merges, output)
+        self.assertIn("Auto-merge request could not be cleared - approved, not merged.", output)
 
     def test_no_arming_without_proven_required_checks_or_queue(self):
         for rules in (QUEUE_ONLY, None, [{"type": "required_status_checks"}], "unreadable"):
             with self.subTest(rules=rules):
-                code, output, merges, polls = self.run_gate(rules=rules)
-                self.assertEqual((code, merges, polls), (0, [self.POLLED_MERGE], 1), output)
+                code, output, merges, polls = self.arm(rules=rules)
+                self.assertEqual((code, merges, polls), (0, [POLLED_MERGE], 1), output)
                 self.assertNotIn("Auto-merge armed", output)
 
-    def test_request_of_someone_else_is_cleared_not_rearmed(self):
-        code, output, merges, polls = self.run_gate(armed_by={"__typename": "Bot", "login": "github-actions"})
-        self.assertEqual(merges, [f"pr merge --disable-auto {URL} after poll 0", self.POLLED_MERGE], output)
+    def test_unreadable_pull_request_is_not_armed(self):
+        code, output, merges, polls = self.arm(fail=("state",))
+        self.assertEqual((code, merges, polls), (0, [POLLED_MERGE], 1), output)
 
 
 if __name__ == "__main__":
