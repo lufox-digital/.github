@@ -119,12 +119,11 @@ repositories; the mint step asks for exactly these five. While the installation 
 inactive: a second mint without the two read permissions tells that refusal from
 a broken App, and the run prints one warning and ends green without reading
 anything; when that mint fails too, the job fails. Pull requests with a review
-that asks for changes are skipped. So is one the merge queue removed after its
-current head was committed (the removal event's `beforeCommit` is not the
-head, so the dates are compared): for good when the reason is `failed_checks`,
-`merge_conflict` or `manual`, until a new head exists; for any other reason,
-`checks_timed_out` above all, it is tried again at most once per 24 hours after
-the latest removal. The search accepts a count that moved between its pages and
+that asks for changes are skipped. So is one the merge queue removed: after the latest
+removal (`manual` aside, the head is never compared) it waits 24 hours and is
+then tried once more, whatever the reason, so a real failing merge_group check
+costs one merge-group run per day; one a person removed (`manual`) stays out
+until a person enqueues it. The search accepts a count that moved between its pages and
 fails only at its 1000-result cap; one pull request that raises an unexpected
 exception is an error of its own and the rest are still decided. Only a refusal about the pull request's own
 state is a skip at the enqueue; anything else, the missing Workflows permission

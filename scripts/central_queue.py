@@ -106,7 +106,6 @@ query($owner: String!, $repo: String!, $number: Int!) {
     autoMergeRequest { enabledAt }
     reviews(states: APPROVED, last: 50) { nodes { author { login } commit { oid } } }
     latestReviews(first: 50) { nodes { state author { login } } }
-    commits(last: 1) { nodes { commit { committedDate } } }
     timelineItems(itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT], last: 20) {
       filteredCount nodes { ... on RemovedFromMergeQueueEvent { createdAt reason } } }
   } }
@@ -238,50 +237,40 @@ def stability_state(pages: list) -> str | None:
     return None
 
 
-# Reasons of a RemovedFromMergeQueueEvent that only a new head or a person can change. Measured on
-# the Renovate pull requests of the organisation on 2026-12-18 (1000 results, open and merged): merged
-# 754, checks_timed_out 159, failed_checks 27, manual 3, merge_conflict 3.
-HOLD_REASONS = {"failed_checks", "merge_conflict", "manual"}
+# What the merge queue's removal events carry (measured on the Renovate pull requests of the
+# organisation on 2026-12-18: merged 754, checks_timed_out 159, failed_checks 27, manual 3,
+# merge_conflict 3): a createdAt and a reason, not the pull request's head.
 RETRY_AFTER = datetime.timedelta(hours=24)
 
 
 def utc(stamp: str) -> datetime.datetime:
-    return datetime.datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+    """A GitHub timestamp as an aware datetime; the offset, if there is one, counts."""
+    parsed = datetime.datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=datetime.timezone.utc)
 
 
 def removed_from_queue(pr: dict, now: datetime.datetime | None = None) -> str | None:
-    """Why the merge queue's earlier removal of this pull request holds it, if it does.
+    """Why the merge queue's latest removal of this pull request holds it, if it does.
 
-    The event's beforeCommit is not the pull request's head (measured on the open Renovate
-    pull requests of the organisation on 2026-12-18: never equal), so the head commit's
-    date decides which removals count: one after the head was committed is a removal of
-    this head, and a rebased or updated branch has a newer head.
-
-    A removal for a reason that needs a new head (failed checks, a merge conflict) or a
-    person (a manual removal) holds the pull request until there is one. Any other
-    reason, a timeout above all, says nothing about the head, and Renovate rebases no
-    branch without a conflict: such a pull request is tried again, at most once per 24
-    hours after the latest removal.
+    A pull request the queue removed is not enqueued again every run. One a person
+    removed stays out until a person enqueues it. For any other reason, failed checks
+    and a merge conflict included, it waits until 24 hours after the removal and is then
+    tried once more. The head is never compared: the event does not carry it, and a
+    removal of an older head costs one more attempt at most.
     """
     events = pr["timelineItems"]
     if not events["filteredCount"]:
         return None
-    dated = [e for e in events["nodes"] if e.get("createdAt")]
-    commits = pr["commits"]["nodes"]
-    committed = commits[0]["commit"]["committedDate"] if commits and commits[0].get("commit") else None
-    if not dated or committed is None:
-        return f"the merge queue removed it {events['filteredCount']} time(s) before and the head's age is unknown"
-    current = [e for e in dated if e["createdAt"] >= committed]
-    if not current:
-        return None
-    holding = sorted({e.get("reason") or "no reason" for e in current if e.get("reason") in HOLD_REASONS})
-    latest = max(current, key=lambda e: e["createdAt"])
-    if holding:
-        return (f"the merge queue removed it ({', '.join(holding)}) after the current head was committed on "
-                f"{committed}; it waits for a new head")
-    retry = utc(latest["createdAt"]) + RETRY_AFTER
+    dated = [(utc(e["createdAt"]), e) for e in events["nodes"] if e.get("createdAt")]
+    if not dated:
+        return f"the merge queue removed it {events['filteredCount']} time(s) before and the date is unknown"
+    removed, latest = max(dated, key=lambda pair: pair[0])
+    reason = latest.get("reason") or "no reason"
+    if reason == "manual":
+        return f"removed by a person ({removed.strftime('%Y-%m-%dT%H:%M:%SZ')}); enqueue by hand"
+    retry = removed + RETRY_AFTER
     if (now or datetime.datetime.now(datetime.timezone.utc)) < retry:
-        return (f"the merge queue removed it on {latest['createdAt']} ({latest.get('reason') or 'no reason'}); "
+        return (f"the merge queue removed it on {removed.strftime('%Y-%m-%dT%H:%M:%SZ')} ({reason}); "
                 f"it is tried again at most once per 24 hours, next after {retry.strftime('%Y-%m-%dT%H:%M:%SZ')}")
     return None
 

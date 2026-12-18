@@ -25,7 +25,6 @@ FIXTURES = pathlib.Path(__file__).resolve().parent / "fixtures/auto-merge-deps"
 ORG = "lufox-digital"
 HEAD = "0123456789abcdef0123456789abcdef01234567"
 OLD_HEAD = "f" * 40
-HEAD_COMMITTED = "2026-12-10T10:00:00Z"
 
 GH_STUB = r"""#!/usr/bin/env python3
 import json, os, pathlib, sys
@@ -110,10 +109,14 @@ else:
 """
 
 
-def ago(hours):
-    """A timestamp the given number of hours before now, in the form GitHub writes it."""
+def ago(hours, offset=None):
+    """A timestamp the given number of hours before now, as UTC ("Z") or written in an offset."""
     moment = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=hours)
-    return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
+    if offset is None:
+        return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
+    sign, hh, mm = offset[0], int(offset[1:3]), int(offset[4:6])
+    zone = datetime.timezone(datetime.timedelta(hours=hh, minutes=mm) * (1 if sign == "+" else -1))
+    return moment.astimezone(zone).strftime("%Y-%m-%dT%H:%M:%S") + offset
 
 
 def load(name):
@@ -148,7 +151,6 @@ def pull_request(**kw):
           "isInMergeQueue": False, "isMergeQueueEnabled": True, "author": {"login": "renovate"},
           "labels": {"nodes": []}, "autoMergeRequest": None, "reviewDecision": None,
           "latestReviews": {"nodes": []},
-          "commits": {"nodes": [{"commit": {"committedDate": HEAD_COMMITTED}}]},
           "timelineItems": {"filteredCount": 0, "nodes": []},
           "reviews": {"nodes": [{"author": {"login": "github-actions"}, "commit": {"oid": HEAD}}]}}
     pr.update(kw)
@@ -424,88 +426,69 @@ class DecisionTest(unittest.TestCase):
         self.assertIn(f"{ORG}/example#1: enqueue - ", output)
         self.assertIn("merged at once", output)
 
-    def test_a_pull_request_the_queue_removed_since_its_head_was_committed_is_left_alone(self):
-        # Measured on the open Renovate pull requests of the organisation on 2026-12-18: the event's
-        # beforeCommit is never the pull request's head, so the dates decide. lufox-digital/.github#659:
-        # head committed 2026-12-11T19:42:10Z, removed 2026-12-11T23:24:56Z (checks_timed_out).
-        # The reason there was checks_timed_out, which is retried (below); failed_checks, merge_conflict
-        # and manual hold for good, so the dates are tested with a reason that holds.
-        removal = {"createdAt": "2026-12-11T23:24:56Z", "reason": "failed_checks"}
-        head = {"nodes": [{"commit": {"committedDate": "2026-12-11T19:42:10Z"}}]}
-        for name, items, commits in (
-                ("removed after the head", {"filteredCount": 1, "nodes": [removal]}, head),
-                ("removed in the second the head was committed",
-                 {"filteredCount": 1, "nodes": [{**removal, "createdAt": "2026-12-11T19:42:10Z"}]}, head),
-                ("one removal before and one after the head",
-                 {"filteredCount": 2, "nodes": [{**removal, "createdAt": "2026-12-01T00:00:00Z"}, removal]}, head),
-                ("more removals than the read returns, the latest after the head",
-                 {"filteredCount": 25, "nodes": [removal]}, head),
-                ("removed, head date unknown", {"filteredCount": 1, "nodes": [removal]}, {"nodes": []}),
-                ("removed, event without a date", {"filteredCount": 1, "nodes": [{"reason": "x"}]}, head)):
-            with self.subTest(name):
-                scn = scenario(pr=pull_request(timelineItems=items, commits=commits))
-                code, output, calls = run_script(scn)
+    def removed(self, *events):
+        """Run with these removal events, given as (created, reason) pairs."""
+        nodes = [{"createdAt": created, "reason": reason} for created, reason in events]
+        return run_script(scenario(pr=pull_request(timelineItems={"filteredCount": len(nodes), "nodes": nodes})))
+
+    # Reasons of the removal events of the Renovate pull requests of the organisation, measured
+    # 2026-12-18 (1000 results, open and merged): merged 754, checks_timed_out 159, failed_checks 27,
+    # manual 3, merge_conflict 3. The open ones carried checks_timed_out (5) and merge_conflict (1).
+
+    def test_a_removal_by_a_person_holds_until_a_person_enqueues_it(self):
+        for age in (1, 25, 24 * 90):
+            with self.subTest(hours=age):
+                code, output, calls = self.removed((ago(age), "manual"))
                 self.assertEqual(code, 0, output)
-                self.assertIn(f"{ORG}/example#1: skip - the merge queue removed it", output)
+                self.assertIn("skip - removed by a person (", output)
+                self.assertIn("); enqueue by hand", output)
                 self.assertEqual(changes(calls), [], output)
 
-    def test_a_pull_request_with_a_newer_head_than_its_removal_is_enqueued_again(self):
-        # lufox-digital/glpi-docker-compose-stack#61: removed 2026-11-28T04:20:10Z (checks_timed_out),
-        # head committed 2026-12-08T15:21:22Z, so a rebase gave it a head the queue has not seen.
-        items = {"filteredCount": 1, "nodes": [{"createdAt": "2026-11-28T04:20:10Z", "reason": "checks_timed_out"}]}
-        commits = {"nodes": [{"commit": {"committedDate": "2026-12-08T15:21:22Z"}}]}
-        code, output, calls = run_script(scenario(pr=pull_request(timelineItems=items, commits=commits)))
-        self.assertEqual(code, 0, output)
-        self.assertEqual(changes(calls), ["enqueue"], output)
-
-    def removed(self, reason, created, head_committed=HEAD_COMMITTED):
-        items = {"filteredCount": 1, "nodes": [{"createdAt": created, "reason": reason}]}
-        commits = {"nodes": [{"commit": {"committedDate": head_committed}}]}
-        return run_script(scenario(pr=pull_request(timelineItems=items, commits=commits)))
-
-    def test_a_removal_for_a_reason_that_needs_a_new_head_or_a_person_holds_for_good(self):
-        # Reasons of the removal events of the Renovate pull requests of the organisation, measured
-        # 2026-12-18 (1000 results, open and merged): merged 754, checks_timed_out 159, failed_checks 27,
-        # manual 3, merge_conflict 3. Open ones carried checks_timed_out (5) and merge_conflict (1).
-        for reason in ("failed_checks", "merge_conflict", "manual"):
-            with self.subTest(reason):
-                code, output, calls = self.removed(reason, ago(24 * 30), head_committed=ago(24 * 90))
-                self.assertEqual(code, 0, output)
-                self.assertIn(f"skip - the merge queue removed it ({reason}) after the current head", output)
-                self.assertIn("waits for a new head", output)
-                self.assertEqual(changes(calls), [], output)
-
-    def test_a_removal_for_any_other_reason_is_retried_once_per_24_hours(self):
-        for reason in ("checks_timed_out", "merged", "a_reason_nobody_recorded", None):
+    def test_a_removal_for_any_other_reason_waits_24_hours_and_is_then_tried_once_more(self):
+        for reason in ("checks_timed_out", "failed_checks", "merge_conflict", "merged", "a_reason_nobody_recorded", None):
             with self.subTest(f"{reason} an hour ago"):
-                code, output, calls = self.removed(reason, ago(1))
+                code, output, calls = self.removed((ago(1), reason))
                 self.assertEqual(code, 0, output)
-                self.assertIn(f"skip - the merge queue removed it on ", output)
-                self.assertIn(f"({reason or 'no reason'}); it is tried again at most once per 24 hours", output)
+                self.assertIn("skip - the merge queue removed it on ", output)
+                self.assertIn(f"({reason or 'no reason'}); it is tried again at most once per 24 hours, next after ", output)
                 self.assertEqual(changes(calls), [], output)
             with self.subTest(f"{reason} 25 hours ago"):
-                code, output, calls = self.removed(reason, ago(25))
+                code, output, calls = self.removed((ago(25), reason))
                 self.assertEqual(code, 0, output)
                 self.assertEqual(changes(calls), ["enqueue"], output)
 
-    def test_the_retry_window_runs_from_the_latest_removal_and_a_holding_reason_beats_a_timeout(self):
-        newest = {"createdAt": ago(1), "reason": "checks_timed_out"}
-        older = {"createdAt": ago(40), "reason": "checks_timed_out"}
-        held = {"createdAt": ago(30), "reason": "failed_checks"}
-        for name, nodes, outcome in (("an old and a fresh timeout", [older, newest], []),
-                                     ("a timeout and an older failed check", [held, newest], []),
-                                     ("two old timeouts", [{**older, "createdAt": ago(90)}, older], ["enqueue"])):
+    def test_the_latest_removal_decides_and_no_commit_date_is_involved(self):
+        for name, events, outcome in (
+                ("a fresh timeout after an old one", [(ago(40), "checks_timed_out"), (ago(1), "checks_timed_out")], []),
+                ("a fresh failure after an old person", [(ago(90), "manual"), (ago(1), "failed_checks")], []),
+                ("an old person after nothing newer", [(ago(40), "failed_checks"), (ago(30), "manual")], []),
+                ("a person, then a timeout a day ago", [(ago(90), "manual"), (ago(25), "checks_timed_out")], ["enqueue"]),
+                ("two old failures", [(ago(90), "failed_checks"), (ago(40), "failed_checks")], ["enqueue"])):
             with self.subTest(name):
-                items = {"filteredCount": len(nodes), "nodes": nodes}
-                code, output, calls = run_script(scenario(pr=pull_request(timelineItems=items)))
+                code, output, calls = self.removed(*events)
                 self.assertEqual(code, 0, output)
                 self.assertEqual(changes(calls), outcome, output)
 
-    def test_a_removal_before_the_current_head_was_committed_does_not_count(self):
-        for reason in ("failed_checks", "merge_conflict", "manual", "checks_timed_out"):
-            with self.subTest(reason):
-                code, output, calls = self.removed(reason, ago(24 * 30), head_committed=ago(24))
-                self.assertEqual(changes(calls), ["enqueue"], output)
+    def test_removal_times_are_compared_as_instants_whatever_offset_they_are_written_in(self):
+        # createdAt is parsed with its offset: written as text, "-12:00" makes a later instant look
+        # earlier than a UTC one, and a text comparison would pick the wrong latest removal.
+        # Latest is the one 20 hours ago (skip); the text comparison would take the one 25 hours ago.
+        code, output, calls = self.removed((ago(25), "checks_timed_out"), (ago(20, "-12:00"), "checks_timed_out"))
+        self.assertEqual(code, 0, output)
+        self.assertEqual(changes(calls), [], output)
+        # A lone removal 20 hours ago in -12:00 is read as an instant 20 hours ago, not 32.
+        code, output, calls = self.removed((ago(20, "-12:00"), "checks_timed_out"))
+        self.assertEqual(changes(calls), [], output)
+        # And one 26 hours ago in +14:00 is old enough, though its text reads as 12 hours ago.
+        code, output, calls = self.removed((ago(26, "+14:00"), "checks_timed_out"))
+        self.assertEqual(changes(calls), ["enqueue"], output)
+
+    def test_a_removal_without_a_date_holds_the_pull_request(self):
+        items = {"filteredCount": 1, "nodes": [{"reason": "checks_timed_out"}]}
+        code, output, calls = run_script(scenario(pr=pull_request(timelineItems=items)))
+        self.assertEqual(code, 0, output)
+        self.assertIn("skip - the merge queue removed it 1 time(s) before and the date is unknown", output)
+        self.assertEqual(changes(calls), [], output)
 
     def test_a_head_without_any_check_is_a_skip_and_not_a_crash(self):
         # GitHub answers statusCheckRollup: null for a head no check has reported on.
