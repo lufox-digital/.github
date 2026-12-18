@@ -20,6 +20,7 @@ decision:
 - the pull request is open, not a draft and authored by Renovate
 - its base branch has a merge queue (isMergeQueueEnabled) and it is not queued
 - none of the hold labels is set (read now, not from a payload)
+- no review asks for changes (reviewDecision, and the latest review of each person)
 - the current head commit carries an approval by github-actions, the account
   auto-merge-deps.yml approves with
 - every check run and commit status of the head commit is green: none failed,
@@ -34,7 +35,10 @@ is refused by GitHub.
 
 Exit status: 0 when every pull request got a decision, 1 when a read, a clearing
 or the enqueue failed for one, or the run ran out of time. A pull request GitHub
-refuses to enqueue (not mergeable) is a decision, not a failure.
+refuses to enqueue for a reason in its own state (not mergeable, conflicts,
+review required, already queued) is a decision; a missing permission, a rate
+limit, a bad credential, a server or transport error and any message not in
+that list are failures.
 """
 
 from __future__ import annotations
@@ -43,6 +47,7 @@ import argparse
 import json
 import os
 import pathlib
+import re
 import subprocess
 import sys
 import time
@@ -55,6 +60,15 @@ LABEL_STEP = '.jobs.auto-merge.steps[] | select(.name == "Read hold labels")'
 AUTHOR = "renovate"
 APPROVER = "github-actions"
 STABILITY_STATUS = "renovate/stability-days"
+# GraphQL errors of enqueuePullRequest that describe the pull request: not mergeable,
+# conflicts, a review that is required or asks for changes, already queued, draft,
+# checks not passing. A message also matching FAULT is never one of them.
+REFUSAL = re.compile(r"not mergeable|merge conflict|conflicts? with|review required|required review|"
+                     r"changes requested|already (in|queued|added to) |in the merge queue|is a draft|"
+                     r"status checks? (are|is) (failing|pending|expected|required)|base branch policy",
+                     re.IGNORECASE)
+FAULT = re.compile(r"HTTP [45]\d\d|rate limit|abuse|not accessible|bad credentials|forbidden|unauthorized|"
+                   r"timed? ?out|could not resolve|connecting to|connection|ssl|tls", re.IGNORECASE)
 CALL_TIMEOUT_SECONDS = 90
 READ_ATTEMPTS = 3
 RETRY_PAUSE_SECONDS = float(os.environ.get("CENTRAL_QUEUE_RETRY_PAUSE", "5"))
@@ -74,11 +88,12 @@ query($q: String!, $endCursor: String) {
 PR_QUERY = """
 query($owner: String!, $repo: String!, $number: Int!) {
   repository(owner: $owner, name: $repo) { pullRequest(number: $number) {
-    id state isDraft headRefOid baseRefName isInMergeQueue isMergeQueueEnabled
+    id state isDraft headRefOid baseRefName isInMergeQueue isMergeQueueEnabled reviewDecision
     author { login }
     labels(first: 100) { nodes { name } }
     autoMergeRequest { enabledAt }
     reviews(states: APPROVED, last: 50) { nodes { author { login } commit { oid } } }
+    latestReviews(first: 50) { nodes { state author { login } } }
   } }
 }
 """
@@ -103,8 +118,10 @@ class Unreadable(Exception):
 
 
 class Refused(Unreadable):
-    """GitHub answered the call with an error of its own (gh exits 1 and prints
-    the message), as opposed to a 5xx, a timeout or an answer of the wrong shape."""
+    """GitHub refused the call for a reason that lies in the pull request's own
+    state (see REFUSAL). Anything else that makes a call fail is a fault of the
+    run: a missing permission, a rate limit, a bad credential, a server or
+    transport error, or a message nobody classified."""
 
 
 def run(command: list[str], stdin: str | None = None) -> str:
@@ -115,7 +132,7 @@ def run(command: list[str], stdin: str | None = None) -> str:
         raise Unreadable(f"{command[0]}: {error}") from error
     if result.returncode != 0:
         message = f"{command[0]} exited {result.returncode}: {(result.stderr or result.stdout).strip()[:300]}"
-        raise (Unreadable if "HTTP 5" in message else Refused)(message)
+        raise (Refused if REFUSAL.search(message) and not FAULT.search(message) else Unreadable)(message)
     return result.stdout
 
 
@@ -211,6 +228,13 @@ def evaluate(programs: Programs, owner: str, repo: str, number: int, dry_run: bo
     state = jq(programs.hold_select, {"labels": pr["labels"]["nodes"], "autoMergeRequest": pr["autoMergeRequest"]})
     if state["hold"]:
         return "skip", "hold label " + ", ".join(state["hold"])
+
+    if pr["reviewDecision"] == "CHANGES_REQUESTED":
+        return "skip", "changes requested"
+    asking = [r["author"]["login"] for r in pr["latestReviews"]["nodes"]
+              if r["state"] == "CHANGES_REQUESTED" and r.get("author")]
+    if asking:
+        return "skip", "changes requested by " + ", ".join(asking)
 
     head = pr["headRefOid"]
     approvals = [r for r in pr["reviews"]["nodes"]

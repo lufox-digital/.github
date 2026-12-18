@@ -114,8 +114,11 @@ are read from `auto-merge-deps.yml`, not copied. A pull request without a
 `renovate/stability-days` status passes that one condition. It authenticates
 with the org App behind `PROJECT_APP_ID`, which needs Contents and Pull
 requests write and Checks and Statuses read on all repositories; the mint step
-asks for exactly these four, so a missing grant stops the job before it reads
-anything. Tests: `scripts/test_central_queue.py`.
+asks for exactly these four. While the installation lacks one of them the job is
+inactive: a second mint without the two read permissions tells that refusal from
+a broken App, and the run prints one warning and ends green without reading
+anything; when that mint fails too, the job fails. Pull requests with a review
+that asks for changes are skipped. Tests: `scripts/test_central_queue.py`.
 
 ## Release version check
 

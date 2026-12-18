@@ -124,7 +124,8 @@ def without_checks(pages):
 def pull_request(**kw):
     pr = {"id": "PR_1", "state": "OPEN", "isDraft": False, "headRefOid": HEAD, "baseRefName": "main",
           "isInMergeQueue": False, "isMergeQueueEnabled": True, "author": {"login": "renovate"},
-          "labels": {"nodes": []}, "autoMergeRequest": None,
+          "labels": {"nodes": []}, "autoMergeRequest": None, "reviewDecision": None,
+          "latestReviews": {"nodes": []},
           "reviews": {"nodes": [{"author": {"login": "github-actions"}, "commit": {"oid": HEAD}}]}}
     pr.update(kw)
     return pr
@@ -271,6 +272,24 @@ class DecisionTest(unittest.TestCase):
         _, output, _ = run_script(scenario())
         self.assertIn("no renovate/stability-days status", output)
 
+    def test_a_review_asking_for_changes_after_the_approval_stops_it(self):
+        # The bot's approval of the head commit stays; a person's later review does not erase it.
+        for pr in (pull_request(reviewDecision="CHANGES_REQUESTED"),
+                   pull_request(latestReviews={"nodes": [{"state": "CHANGES_REQUESTED", "author": {"login": "someone"}}]}),
+                   pull_request(reviewDecision="APPROVED", latestReviews={"nodes": [
+                       {"state": "APPROVED", "author": {"login": "github-actions"}},
+                       {"state": "CHANGES_REQUESTED", "author": {"login": "someone"}}]})):
+            with self.subTest(pr=pr["reviewDecision"], reviews=len(pr["latestReviews"]["nodes"])):
+                self.assert_skipped(scenario(pr=pr), "changes requested")
+
+    def test_an_approving_or_commenting_review_does_not_stop_it(self):
+        pr = pull_request(reviewDecision="APPROVED", latestReviews={"nodes": [
+            {"state": "APPROVED", "author": {"login": "github-actions"}},
+            {"state": "COMMENTED", "author": {"login": "someone"}}]})
+        code, output, calls = run_script(scenario(pr=pr))
+        self.assertEqual(code, 0, output)
+        self.assertEqual(changes(calls), ["enqueue"])
+
     def test_an_armed_auto_merge_request_is_cleared_before_the_enqueue(self):
         code, output, calls = run_script(scenario(pr=pull_request(autoMergeRequest={"enabledAt": "2026-12-18"})))
         self.assertEqual(code, 0, output)
@@ -301,13 +320,31 @@ class DecisionTest(unittest.TestCase):
         self.assertIn("the branch moved", output)
         self.assertNotIn("enqueue", kinds(calls))
 
-    def test_a_refusal_by_github_is_a_decision_and_a_server_error_is_a_failure(self):
-        code, output, _ = run_script(scenario(enqueue_fail="gh: Pull request is not mergeable"))
-        self.assertEqual(code, 0, output)
-        self.assertIn("skip - GitHub refused the enqueue", output)
-        code, output, _ = run_script(scenario(enqueue_fail="HTTP 502"))
-        self.assertEqual(code, 1, output)
-        self.assertIn(f"::warning::{ORG}/example#1: error - enqueue failed", output)
+    def test_a_refusal_about_the_pull_requests_own_state_is_a_decision(self):
+        for message in ("gh: Pull request is not mergeable", "gh: Merge conflict between base and head",
+                        "gh: Review required by a code owner", "gh: Changes requested",
+                        "gh: Pull request is already in the merge queue"):
+            with self.subTest(message=message):
+                code, output, calls = run_script(scenario(enqueue_fail=message))
+                self.assertEqual(code, 0, output)
+                self.assertIn("skip - GitHub refused the enqueue", output)
+
+    def test_everything_else_that_makes_the_enqueue_fail_is_an_error(self):
+        # A missing permission, a rate limit, a bad credential, a server or transport fault and
+        # a message nobody classified are not decisions about the pull request.
+        for message in ("HTTP 502", "gh: Resource not accessible by integration",
+                        "gh: Resource not accessible by integration (HTTP 403)", "gh: Bad credentials (HTTP 401)",
+                        "gh: You have exceeded a secondary rate limit (HTTP 403)", "gh: API rate limit exceeded (HTTP 429)",
+                        "error connecting to api.github.com", "gh: Something went wrong while executing your query",
+                        "gh: boom", "gh: Pull request is not mergeable (HTTP 403)",
+                        "gh: Pull request is not mergeable (HTTP 429)",
+                        "gh: Pull request is not mergeable: API rate limit exceeded",
+                        "gh: Pull request is not mergeable: abuse detection triggered",
+                        "gh: Resource not accessible by integration: pull request is not mergeable"):
+            with self.subTest(message=message):
+                code, output, calls = run_script(scenario(enqueue_fail=message))
+                self.assertEqual(code, 1, output)
+                self.assertIn(f"::warning::{ORG}/example#1: error - enqueue failed", output)
 
     def test_an_enqueue_that_did_not_queue_the_pull_request_is_a_failure(self):
         code, output, _ = run_script(scenario(not_queued_after_enqueue=True))
@@ -418,6 +455,35 @@ class WorkflowTest(unittest.TestCase):
     def test_the_dry_run_flag_reaches_the_script_and_only_then(self):
         self.assertEqual(self.run_step("true"), "python3 scripts/central_queue.py --dry-run")
         self.assertEqual(self.run_step("false"), "python3 scripts/central_queue.py")
+
+    def test_a_missing_read_permission_makes_a_run_warn_once_and_exit_green(self):
+        steps = {s["name"]: s for s in json.loads(workflow(".jobs.enqueue.steps | to_json"))}
+        mint = steps["Mint organisation token"]
+        self.assertIs(mint["continue-on-error"], True)
+        probe = steps["Check that the App can mint at all"]
+        self.assertEqual(probe["if"], "steps.app-token.outcome != 'success'")
+        self.assertIs(probe["continue-on-error"], True)
+        # Only the two permissions the installation has: if this mint works, the refusal above was
+        # about the read permissions and not about the key, the installation or GitHub.
+        self.assertEqual(sorted(probe["with"]), ["client-id", "owner", "permission-contents",
+                                                  "permission-pull-requests", "private-key"])
+        report = steps["Report the missing App permissions"]
+        self.assertEqual(report["if"], "steps.app-token.outcome != 'success' && steps.probe.outcome == 'success'")
+        self.assertTrue(report["run"].startswith("echo \"::warning::"))
+        for name in ("checks: read", "statuses: read"):
+            self.assertIn(name, report["run"])
+        self.assertNotIn("exit 1", report["run"])
+        fail = steps["Fail when the App cannot mint at all"]
+        self.assertEqual(fail["if"], "steps.app-token.outcome != 'success' && steps.probe.outcome != 'success'")
+        self.assertIn("exit 1", fail["run"])
+        self.assertEqual(steps["Decide and enqueue"]["if"], "steps.app-token.outcome == 'success'")
+
+    def test_the_report_and_the_failure_steps_do_what_they_say(self):
+        for name, code in (("Report the missing App permissions", 0), ("Fail when the App cannot mint at all", 1)):
+            result = subprocess.run(["bash", "-c", workflow('.jobs.enqueue.steps[] | select(.name == "%s") | .run' % name)],
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+            self.assertRegex(result.stdout, r"^::(warning|error)::")
 
     def test_two_runs_never_overlap(self):
         self.assertEqual(workflow(".jobs.enqueue.concurrency.group"), "central-merge-queue")
