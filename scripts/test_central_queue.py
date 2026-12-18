@@ -65,6 +65,10 @@ elif "enqueuePullRequest" in query:
     (d / "enqueue_attempted").write_text("1")
     if scenario.get("enqueue_fail"):
         fail(scenario["enqueue_fail"])
+    if scenario.get("enqueue_error"):
+        # What gh does for GraphQL errors: the whole answer on stdout, the first message on stderr.
+        print(json.dumps({"data": {"enqueuePullRequest": None}, "errors": scenario["enqueue_error"]}))
+        fail("gh: " + scenario["enqueue_error"][0]["message"])
     (d / "queued").write_text("1")
     entry = None if scenario.get("no_entry") else {"id": "e", "position": 1}
     print(json.dumps({"data": {"enqueuePullRequest": {"mergeQueueEntry": entry}}}))
@@ -154,7 +158,8 @@ def pull_request(**kw):
           "labels": {"nodes": []}, "autoMergeRequest": None, "reviewDecision": None,
           "latestReviews": {"nodes": []},
           "timelineItems": {"filteredCount": 0, "nodes": []},
-          "reviews": {"nodes": [{"author": {"login": "github-actions"}, "commit": {"oid": HEAD}}]}}
+          "reviews": {"nodes": [{"author": {"login": "github-actions"}, "commit": {"oid": HEAD},
+                                 "submittedAt": ago(24 * 365)}]}}
     pr.update(kw)
     return pr
 
@@ -390,7 +395,7 @@ class DecisionTest(unittest.TestCase):
             with self.subTest(message=message):
                 code, output, calls = run_script(scenario(enqueue_fail=message))
                 self.assertEqual(code, 0, output)
-                self.assertIn("skip - GitHub refused the enqueue", output)
+                self.assertIn("skip - enqueue refused", output)
 
     def test_everything_else_that_makes_the_enqueue_fail_is_an_error(self):
         # A missing permission, a rate limit, a bad credential, a server or transport fault and
@@ -485,6 +490,39 @@ class DecisionTest(unittest.TestCase):
         code, output, calls = self.removed((ago(26, "+14:00"), "checks_timed_out"))
         self.assertEqual(changes(calls), ["enqueue"], output)
 
+    def removed_after(self, approved, *events):
+        """Run with the bot's approval of the current head at `approved` and these removals."""
+        nodes = [{"createdAt": created, "reason": reason} for created, reason in events]
+        reviews = {"nodes": [{"author": {"login": "github-actions"}, "commit": {"oid": HEAD}, "submittedAt": approved}]}
+        return run_script(scenario(pr=pull_request(
+            reviews=reviews, timelineItems={"filteredCount": len(nodes), "nodes": nodes})))
+
+    def test_an_approval_without_a_date_ignores_no_removal(self):
+        reviews = {"nodes": [{"author": {"login": "github-actions"}, "commit": {"oid": HEAD}}]}
+        code, output, calls = run_script(scenario(pr=pull_request(
+            reviews=reviews, timelineItems={"filteredCount": 1, "nodes": [{"createdAt": ago(5), "reason": "manual"}]})))
+        self.assertEqual(code, 0, output)
+        self.assertIn("removed by a person", output)
+        self.assertEqual(changes(calls), [], output)
+
+    def test_a_removal_of_an_older_head_is_ignored_and_one_of_this_head_holds(self):
+        # The bot approves every new head, so a removal before the approval of the current head
+        # belonged to an older one.
+        for name, approved, events, outcome in (
+                ("manual before the approval", ago(10), [(ago(20), "manual")], ["enqueue"]),
+                ("manual after the approval", ago(10), [(ago(5), "manual")], []),
+                ("timed out before the approval, no 24 hours wait", ago(2), [(ago(5), "checks_timed_out")], ["enqueue"]),
+                ("timed out after the approval", ago(10), [(ago(5), "checks_timed_out")], []),
+                ("an old manual and a new timeout", ago(10), [(ago(20), "manual"), (ago(5), "checks_timed_out")], []),
+                ("an old timeout and a new manual", ago(10), [(ago(20), "checks_timed_out"), (ago(5), "manual")], []),
+                # Written in +14:00 the approval reads as 12 hours from now; as an instant it is 2 hours
+                # ago, so the removal an hour ago is later and holds. A text comparison would ignore it.
+                ("approval written in another offset", ago(2, "+14:00"), [(ago(1), "manual")], [])):
+            with self.subTest(name):
+                code, output, calls = self.removed_after(approved, *events)
+                self.assertEqual(code, 0, output)
+                self.assertEqual(changes(calls), outcome, output)
+
     def test_a_removal_without_a_date_holds_the_pull_request(self):
         items = {"filteredCount": 1, "nodes": [{"reason": "checks_timed_out"}]}
         code, output, calls = run_script(scenario(pr=pull_request(timelineItems=items)))
@@ -546,6 +584,38 @@ class DecisionTest(unittest.TestCase):
                 if code_expected:
                     self.assertIn("error - the enqueue call succeeded but the pull request is not in the queue", output)
 
+    def test_an_error_for_this_pull_request_is_a_skip_whatever_its_wording(self):
+        enqueue = ["enqueuePullRequest"]
+        for source, errors in (
+                ("Spoken-Margins/spoken-margins-native#5162 (type and text as the reporter quoted them)",
+                 [{"type": "UNPROCESSABLE", "path": enqueue,
+                   "message": 'Pull request Required status check "merge policy" is expected.'}]),
+                ("Aiden-HQ/AidenHQ#3187 (text only; no type or path was quoted, so the mutation's path is assumed)",
+                 [{"path": enqueue, "message": "This pull request is part of a stack and must be enqueued using the "
+                                               "asynchronous merge REST API."}]),
+                ("an unknown wording of the type UNPROCESSABLE, as for unresolved conversations",
+                 [{"type": "UNPROCESSABLE", "message": "Something GitHub has not worded this way before."}]),
+                ("an unknown wording on the mutation's path",
+                 [{"path": enqueue, "message": "Quite another sentence."}])):
+            with self.subTest(source):
+                code, output, calls = run_script(scenario(enqueue_error=errors))
+                self.assertEqual(code, 0, output)
+                self.assertIn(f"{ORG}/example#1: skip - enqueue refused: " + errors[0]["message"][:40], output)
+                self.assertEqual(changes(calls), ["enqueue"], output)
+
+    def test_permission_authentication_and_rate_errors_stay_errors_even_on_the_mutation_path(self):
+        enqueue = ["enqueuePullRequest"]
+        for errors in ([{"type": "FORBIDDEN", "path": enqueue, "message": "Quite another sentence."}],
+                       [{"type": "INSUFFICIENT_SCOPES", "path": enqueue, "message": "Quite another sentence."}],
+                       [{"type": "RATE_LIMITED", "path": enqueue, "message": "Quite another sentence."}],
+                       [{"type": "UNAUTHORIZED", "message": "Quite another sentence."}],
+                       [{"type": "UNPROCESSABLE", "path": enqueue, "message": "Resource not accessible by integration"}],
+                       [{"path": enqueue, "message": "You have exceeded a secondary rate limit"}]):
+            with self.subTest(errors[0]):
+                code, output, calls = run_script(scenario(enqueue_error=errors))
+                self.assertEqual(code, 1, output)
+                self.assertIn("error - enqueue failed", output)
+
     def test_a_pull_request_that_cannot_be_read_back_after_the_enqueue_is_an_error(self):
         code, output, calls = run_script(scenario(gone_after_enqueue=True, no_entry=True))
         self.assertEqual(code, 1, output)
@@ -566,7 +636,7 @@ class DecisionTest(unittest.TestCase):
 
     def test_a_refused_enqueue_that_cannot_be_checked_for_a_moved_head_keeps_its_classification(self):
         for message, code_expected, text in (("gh: a wording nobody has seen", 1, "error - enqueue failed"),
-                                             ("gh: Pull request is not mergeable", 0, "skip - GitHub refused the enqueue")):
+                                             ("gh: Pull request is not mergeable", 0, "skip - enqueue refused")):
             with self.subTest(message):
                 code, output, calls = run_script(scenario(enqueue_fail=message, read_fail_after_enqueue=True))
                 self.assertEqual(code, code_expected, output)

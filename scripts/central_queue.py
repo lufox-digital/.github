@@ -81,6 +81,12 @@ FAULT = re.compile(r"HTTP [45]\d\d|\brate limit|\babuse\b|\bnot accessible\b|\bb
 WORKFLOWS = re.compile(r"refusing to allow an? (GitHub )?(App|OAuth App)\b|without .workflows. permission", re.IGNORECASE)
 # GitHub's search returns at most 1000 results, however many it counts.
 SEARCH_LIMIT = 1000
+ENQUEUE_FIELD = "enqueuePullRequest"
+# Types of a GraphQL error that are about the caller, never about the pull request. Only NOT_FOUND
+# was measured here (a read of a bad id); the names below are the ones GitHub is reported to use, and
+# FAULT's wordings stay as the second net.
+FAULT_TYPES = {"FORBIDDEN", "INSUFFICIENT_SCOPES", "RATE_LIMITED", "RATE_LIMIT", "UNAUTHORIZED",
+               "SERVICE_UNAVAILABLE", "MAX_NODE_LIMIT_EXCEEDED", "TIMEOUT"}
 CALL_TIMEOUT_SECONDS = 90
 READ_ATTEMPTS = 3
 RETRY_PAUSE_SECONDS = float(os.environ.get("CENTRAL_QUEUE_RETRY_PAUSE", "5"))
@@ -104,7 +110,7 @@ query($owner: String!, $repo: String!, $number: Int!) {
     author { login }
     labels(first: 100) { nodes { name } }
     autoMergeRequest { enabledAt }
-    reviews(states: APPROVED, last: 50) { nodes { author { login } commit { oid } } }
+    reviews(states: APPROVED, last: 50) { nodes { author { login } commit { oid } submittedAt } }
     latestReviews(first: 50) { nodes { state author { login } } }
     timelineItems(itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT], last: 20) {
       filteredCount nodes { ... on RemovedFromMergeQueueEvent { createdAt reason } } }
@@ -132,10 +138,18 @@ class Unreadable(Exception):
 
 
 class Refused(Unreadable):
-    """GitHub refused the call for a reason that lies in the pull request's own
-    state (see REFUSAL). Anything else that makes a call fail is a fault of the
-    run: a missing permission, a rate limit, a bad credential, a server or
-    transport error, or a message nobody classified."""
+    """GitHub refused the call for a reason that lies in this pull request: an error of
+    type UNPROCESSABLE, any error on the enqueue mutation's path, or a wording of REFUSAL.
+    Anything else that makes a call fail is a fault of the run: a missing permission, a
+    rate limit, a bad credential, a server or transport error."""
+
+
+def graphql_errors(output: str) -> list[dict]:
+    try:
+        errors = json.loads(output).get("errors")
+    except (json.JSONDecodeError, AttributeError):
+        return []
+    return [e for e in errors if isinstance(e, dict)] if isinstance(errors, list) else []
 
 
 def run(command: list[str], stdin: str | None = None) -> str:
@@ -150,7 +164,17 @@ def run(command: list[str], stdin: str | None = None) -> str:
             raise Unreadable("the App token lacks the workflows permission, which a pull request that "
                              "changes .github/workflows needs; grant it to the installation and request it "
                              "in the mint step: " + message)
-        raise (Refused if REFUSAL.search(message) and not FAULT.search(message) else Unreadable)(message)
+        errors = graphql_errors(result.stdout)
+        if FAULT.search(message) or any(e.get("type") in FAULT_TYPES for e in errors):
+            raise Unreadable(message)
+        # gh prints the whole answer on stdout when GraphQL returned errors. One for this pull
+        # request is its state, whatever the wording: the next run asks again.
+        for_this_request = any(e.get("type") == "UNPROCESSABLE" or (e.get("path") or [None])[0] == ENQUEUE_FIELD
+                               for e in errors)
+        if for_this_request or REFUSAL.search(message):
+            texts = [e["message"] for e in errors if isinstance(e.get("message"), str)]
+            raise Refused("; ".join(texts) if texts else message.split(": ", 1)[-1].removeprefix("gh: "))
+        raise Unreadable(message)
     return result.stdout
 
 
@@ -249,14 +273,16 @@ def utc(stamp: str) -> datetime.datetime:
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=datetime.timezone.utc)
 
 
-def removed_from_queue(pr: dict, now: datetime.datetime | None = None) -> str | None:
+def removed_from_queue(pr: dict, approved_at: datetime.datetime | None = None,
+                       now: datetime.datetime | None = None) -> str | None:
     """Why the merge queue's latest removal of this pull request holds it, if it does.
 
     A pull request the queue removed is not enqueued again every run. One a person
     removed stays out until a person enqueues it. For any other reason, failed checks
     and a merge conflict included, it waits until 24 hours after the removal and is then
-    tried once more. The head is never compared: the event does not carry it, and a
-    removal of an older head costs one more attempt at most.
+    tried once more. The event carries no head, so a removal counts for the current head
+    only if it came after the bot's approval of that head (approved_at): the bot approves
+    every new head, so an earlier removal belonged to an older one and is ignored.
     """
     events = pr["timelineItems"]
     if not events["filteredCount"]:
@@ -264,6 +290,9 @@ def removed_from_queue(pr: dict, now: datetime.datetime | None = None) -> str | 
     dated = [(utc(e["createdAt"]), e) for e in events["nodes"] if e.get("createdAt")]
     if not dated:
         return f"the merge queue removed it {events['filteredCount']} time(s) before and the date is unknown"
+    dated = [pair for pair in dated if approved_at is None or pair[0] >= approved_at]
+    if not dated:
+        return None
     removed, latest = max(dated, key=lambda pair: pair[0])
     reason = latest.get("reason") or "no reason"
     if reason == "manual":
@@ -300,10 +329,6 @@ def evaluate(programs: Programs, owner: str, repo: str, number: int, dry_run: bo
     if state["hold"]:
         return "skip", "hold label " + ", ".join(state["hold"])
 
-    removal = removed_from_queue(pr)
-    if removal:
-        return "skip", removal
-
     if pr["reviewDecision"] == "CHANGES_REQUESTED":
         return "skip", "changes requested"
     asking = [r["author"]["login"] for r in pr["latestReviews"]["nodes"]
@@ -317,6 +342,10 @@ def evaluate(programs: Programs, owner: str, repo: str, number: int, dry_run: bo
                  and (r["commit"] or {}).get("oid") == head]
     if not approvals:
         return "skip", f"no approval of {head[:7]} by {APPROVER}"
+    stamps = [utc(a["submittedAt"]) for a in approvals if a.get("submittedAt")]
+    removal = removed_from_queue(pr, max(stamps) if stamps else None)
+    if removal:
+        return "skip", removal
 
     pages = read_with_retries(programs.checks_query, {"owner": owner, "repo": repo, "number": number}, paginate=True)
     stability = stability_state(pages)
@@ -362,7 +391,7 @@ def evaluate(programs: Programs, owner: str, repo: str, number: int, dry_run: bo
         if isinstance(error, Refused):
             # GitHub refusing the entry (conflict, missing review) is the pull
             # request's state, not a fault of this run; the next run asks again.
-            return "skip", f"GitHub refused the enqueue: {str(error).split(': ', 1)[-1][:160]}"
+            return "skip", f"enqueue refused: {str(error)[:200]}"
         return "error", f"enqueue failed: {error}"
     # The entry the mutation returned is the proof; the read-back may lag behind it.
     entry = (((answer.get("data") or {}).get("enqueuePullRequest") or {}).get("mergeQueueEntry") or {})
