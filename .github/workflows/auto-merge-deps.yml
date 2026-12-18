@@ -68,6 +68,29 @@ on:
 #       permissions:
 #         contents: write
 #         pull-requests: write
+# OPTIONAL WAKE-UP TRIGGER (merge-queue branches)
+# ==============================================
+# On a branch with a merge queue the run of the pull_request_target event
+# waits at most checks-timeout-minutes for the checks, so an update whose CI
+# takes longer ends "approved, not merged" (#639). A caller that also
+# subscribes to the completion of its CI workflows gets a second run when a
+# check run finishes; that run makes one pass and enqueues the pull request
+# once every check is green. The reusable cannot subscribe for the caller:
+# add this to the caller's on: block, naming every workflow that produces a
+# check of a Renovate pull request in that repository:
+#
+#   on:
+#     pull_request_target:
+#     workflow_run: # zizmor: ignore[dangerous-triggers]
+#       workflows: [CI]
+#       types: [completed]
+#       branches: ['renovate/**']
+#
+# The wake-up run only enqueues a pull request that the run of the pull
+# request event approved for the same head commit, re-reads the labels, the
+# whole check list and the head commit, and binds the enqueue to that commit.
+# It needs no permission, input or secret beyond the ones above. Renovate
+# only: a Dependabot pull request keeps the single run of its own event.
 permissions: {}
 
 jobs:
@@ -105,6 +128,13 @@ jobs:
     # repository itself. Such a pull request is approved here and never
     # merged: the sync job merges it after reading its labels and head again.
     if: >- # zizmor: ignore[bot-conditions] -- in addition to the author check
+      (github.event_name == 'workflow_run' &&
+       github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'pull_request' &&
+       github.event.workflow_run.actor.login == 'renovate[bot]' &&
+       startsWith(github.event.workflow_run.head_branch, 'renovate/') &&
+       github.event.workflow_run.head_repository.full_name == github.repository) ||
+      (github.event_name != 'workflow_run' &&
       (((github.event.pull_request.user.login == 'dependabot[bot]' ||
          github.event.pull_request.user.login == 'renovate[bot]') &&
         (github.actor == 'dependabot[bot]' ||
@@ -114,7 +144,14 @@ jobs:
         startsWith(github.event.pull_request.head.ref, 'sync/template-') &&
         github.event.pull_request.head.repo.full_name == github.repository)) &&
       !contains(github.event.pull_request.labels.*.name, 'deps-no-automerge') &&
-      !contains(github.event.pull_request.labels.*.name, 'deps-major')
+      !contains(github.event.pull_request.labels.*.name, 'deps-major'))
+    # Wake-up runs for one head commit run one at a time and none is
+    # cancelled while running; a run that is still waiting is replaced by a
+    # newer one, which reads everything again. Every other event gets a group
+    # of its own, as if there were none.
+    concurrency:
+      group: auto-merge-deps-${{ github.event.workflow_run.head_sha || github.run_id }}
+      cancel-in-progress: false
     permissions:
       contents: write
       pull-requests: write
@@ -141,6 +178,45 @@ jobs:
         with:
           egress-policy: audit
 
+      # A run started by a completed check run (workflow_run) has no
+      # pull_request in its payload. Find the pull request from the API and
+      # require that it is open, from this repository, a Renovate pull request
+      # and still at the commit whose checks completed. Anything else stops
+      # the job here: without steps.pr.outputs.url the step "Read hold labels"
+      # stops it.
+      - name: Resolve pull request
+        id: pr
+        if: github.event_name == 'workflow_run'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          RUN_PRS: ${{ toJSON(github.event.workflow_run.pull_requests) }}
+          RUN_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          RUN_HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          PR_SELECT: >-
+            if .state == "open" and .head.sha == $sha and .head.ref == $ref
+            and .head.repo.full_name == $repo and .base.repo.full_name == $repo
+            and .user.login == "renovate[bot]"
+            then {url: .html_url, number: .number, base: .base.ref} else empty end
+        run: |
+          set -euo pipefail
+          stop() { echo "::notice::$1 - nothing done."; exit 0; }
+
+          COUNT=$(printf '%s' "$RUN_PRS" | jq 'length' 2>/dev/null) || stop "The event holds no pull request list"
+          [ "$COUNT" = "1" ] || stop "The completed run belongs to $COUNT pull requests, not exactly one"
+          NUMBER=$(printf '%s' "$RUN_PRS" | jq -r '.[0].number')
+          case "$NUMBER" in ''|*[!0-9]*) stop "The pull request number is not a number" ;; esac
+
+          PR=$(gh api "repos/$REPO/pulls/$NUMBER" 2>/dev/null) || stop "Could not read pull request #$NUMBER"
+          FOUND=$(printf '%s' "$PR" | jq -c --arg sha "$RUN_HEAD_SHA" --arg ref "$RUN_HEAD_BRANCH"             --arg repo "$REPO" "$PR_SELECT" 2>/dev/null) || stop "Could not evaluate pull request #$NUMBER"
+          [ -n "$FOUND" ] || stop "Pull request #$NUMBER is not an open Renovate pull request of this repository at the commit $RUN_HEAD_SHA"
+
+          {
+            echo "url=$(printf '%s' "$FOUND" | jq -r '.url')"
+            echo "number=$(printf '%s' "$FOUND" | jq -r '.number')"
+            echo "base=$(printf '%s' "$FOUND" | jq -r '.base')"
+          } >> "$GITHUB_OUTPUT"
+
       # The label checks on the job and on "Enable auto-merge" read the payload
       # of the event that started this run, a copy taken when the event was
       # raised. Renovate cannot set labels in the call that creates a pull
@@ -164,7 +240,7 @@ jobs:
       - name: Read hold labels
         id: labels
         env:
-          PR_URL: ${{ github.event.pull_request.html_url }}
+          PR_URL: ${{ github.event.pull_request.html_url || steps.pr.outputs.url }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # Names the hold labels on the pull request and whether an
           # auto-merge request is armed, and fails on anything that is not a
@@ -176,6 +252,12 @@ jobs:
             else error("no label list") end
         run: |
           set -euo pipefail
+
+          # A wake-up run whose pull request could not be resolved has no URL.
+          if [ -z "$PR_URL" ]; then
+            echo "proceed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
 
           if ! PR_JSON=$(gh pr view "$PR_URL" --json labels,autoMergeRequest 2>/dev/null) ||
              ! STATE=$(printf '%s' "$PR_JSON" | jq -ce "$HOLD_SELECT" 2>/dev/null); then
@@ -201,8 +283,11 @@ jobs:
 
           echo "proceed=true" >> "$GITHUB_OUTPUT"
 
+      # A wake-up run (workflow_run) never approves: it enqueues only a pull
+      # request that the run of the pull request event approved at this very
+      # head commit, and checks that below.
       - name: Approve PR
-        if: steps.labels.outputs.proceed == 'true'
+        if: steps.labels.outputs.proceed == 'true' && github.event_name != 'workflow_run'
         env:
           PR_URL: ${{ github.event.pull_request.html_url }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -263,19 +348,39 @@ jobs:
           !contains(github.event.pull_request.labels.*.name, 'deps-no-automerge') &&
           !contains(github.event.pull_request.labels.*.name, 'deps-major') &&
           (!inputs.safe-updates-only ||
+           github.event_name == 'workflow_run' ||
            github.event.pull_request.user.login == 'renovate[bot]' ||
            steps.metadata.outputs.update-type == 'version-update:semver-minor' ||
            steps.metadata.outputs.update-type == 'version-update:semver-patch' ||
            (steps.metadata.outputs.package-ecosystem == 'docker' &&
             steps.metadata.outputs.update-type != 'version-update:semver-major'))
         env:
-          PR_URL: ${{ github.event.pull_request.html_url }}
+          PR_URL: ${{ github.event.pull_request.html_url || steps.pr.outputs.url }}
           GH_TOKEN: ${{ steps.app-token.outputs.token || secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
-          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          BASE_REF: ${{ github.event.pull_request.base.ref || steps.pr.outputs.base }}
           STRATEGY_OVERRIDE: ${{ inputs.merge-strategy }}
-          CHECKS_TIMEOUT_MINUTES: ${{ inputs.checks-timeout-minutes || 15 }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
+          # A wake-up run makes one pass: a check that is still running is
+          # left to the run its completion starts. Two minutes only bound the
+          # retries of a failed read.
+          CHECKS_TIMEOUT_MINUTES: ${{ github.event_name == 'workflow_run' && 2 || inputs.checks-timeout-minutes || 15 }}
+          PR_NUMBER: ${{ github.event.pull_request.number || steps.pr.outputs.number }}
+          EVENT_NAME: ${{ github.event_name }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          # What a wake-up run re-reads before it enqueues: the state, the
+          # queue entry, the live head commit and the approvals with the
+          # commit each one was given for.
+          WAKEUP_QUERY: >-
+            query($owner: String!, $repo: String!, $number: Int!) {
+            repository(owner: $owner, name: $repo) { pullRequest(number: $number) {
+            state isInMergeQueue headRefOid
+            reviews(states: APPROVED, last: 50) { nodes { author { login } commit { oid } } } } } }
+          WAKEUP_SELECT: >-
+            .data.repository.pullRequest
+            | {state: .state, queued: .isInMergeQueue, head: .headRefOid,
+               approved: ([.reviews.nodes[]?
+                           | select(((.author.login // "") | rtrimstr("[bot]")) == "github-actions")
+                           | select(.commit.oid == $head)] | length > 0)}
           # Every check run and commit status on the head commit, each check
           # run with the workflow run that produced it. `gh pr checks` cannot
           # be used for this: it keeps one entry per name, chosen by start
@@ -403,6 +508,17 @@ jobs:
             echo "::notice::Could not read branch rules for '$BASE_REF' - cannot rule out a merge queue, gating here instead."
           fi
 
+          WAKEUP=false
+          if [ "$EVENT_NAME" = "workflow_run" ]; then
+            WAKEUP=true
+          fi
+          if [ "$WAKEUP" = "true" ] && [ "$MERGE_QUEUE" != "true" ]; then
+            # Without a queue GitHub or the pull request event's own run
+            # does the merging; a wake-up run has nothing to add.
+            echo "::notice::Started by a completed check run, but '$BASE_REF' has no merge queue that could be read - nothing to enqueue here."
+            exit 0
+          fi
+
           NATIVE_GATE=false
           if [ "$ALLOW_AUTO_MERGE" = "true" ] && [ "$MERGE_QUEUE_KNOWN" = "true" ] && [ "$MERGE_QUEUE" != "true" ]; then
             # Rulesets are readable with ordinary read access.
@@ -512,6 +628,48 @@ jobs:
             fi
           fi
 
+          # A run started by a completed check run (a wake-up) enqueues only a
+          # pull request that is still open, not queued, still at the commit
+          # whose checks completed, and approved for that commit by the job's
+          # own token, which is what the run of the pull request event does.
+          # A native auto-merge request is never armed on this path.
+          MATCH_HEAD=()
+          if [ "$WAKEUP" = "true" ]; then
+            if ! WAKE_PAGE=$(gh api graphql -f owner="${REPO%%/*}" -f repo="${REPO#*/}"                    -F number="$PR_NUMBER" -f query="$WAKEUP_QUERY" 2>/dev/null) ||
+               ! WAKE=$(jq -c --arg head "$HEAD_SHA" "$WAKEUP_SELECT" <<<"$WAKE_PAGE" 2>/dev/null); then
+              echo "::notice::Could not read the pull request - not enqueued."
+              exit 0
+            fi
+            if [ "$(jq -r '.state' <<<"$WAKE")" != "OPEN" ]; then
+              echo "::notice::The pull request is no longer open - nothing to enqueue."
+              exit 0
+            fi
+            if [ "$(jq -r '.queued' <<<"$WAKE")" = "true" ]; then
+              echo "::notice::The pull request is already in the merge queue."
+              exit 0
+            fi
+            if [ "$(jq -r '.head' <<<"$WAKE")" != "$HEAD_SHA" ]; then
+              echo "::notice::The branch moved on from the commit whose checks completed - the run for the new commit decides."
+              exit 0
+            fi
+            if [ "$(jq -r '.approved' <<<"$WAKE")" != "true" ]; then
+              echo "::notice::No approval of commit $HEAD_SHA by this workflow - not enqueued."
+              exit 0
+            fi
+            MATCH_HEAD=(--match-head-commit "$HEAD_SHA")
+          fi
+
+          # A wake-up run stops where a polling run would sleep: whatever it
+          # is waiting for completes later and starts it again.
+          hold() {
+            if [ "$WAKEUP" = "true" ]; then
+              echo "::notice::$1 - not enqueued by this run; the next completed check run starts the job again."
+              exit 0
+            fi
+            echo "$1"
+            sleep 15
+          }
+
           DEADLINE=$(( $(date +%s) + ${CHECKS_TIMEOUT_MINUTES:-15} * 60 ))
           while :; do
             if [ "$(date +%s)" -ge "$DEADLINE" ]; then
@@ -561,14 +719,12 @@ jobs:
             # newest one visible. So wait, and let the deadline settle a
             # cancellation that nothing replaces.
             if [ "$CANCELLED" != "0" ]; then
-              echo "Waiting for a run to replace ${CANCELLED} cancelled check(s): $(printf '%s' "$SUMMARY" | jq -r '.cancelled | join(", ")')"
-              sleep 15
+              hold "Waiting for a run to replace ${CANCELLED} cancelled check(s): $(printf '%s' "$SUMMARY" | jq -r '.cancelled | join(", ")')"
               continue
             fi
 
             if [ "$SEEN" = "0" ]; then
-              echo "No checks reported yet — waiting."
-              sleep 15
+              hold "No checks reported yet — waiting."
               continue
             fi
 
@@ -577,8 +733,7 @@ jobs:
               break
             fi
 
-            echo "Waiting for ${PENDING} check(s)..."
-            sleep 15
+            hold "Waiting for ${PENDING} check(s)..."
           done
 
           # A refused merge leaves the PR approved and open, which is the
@@ -588,7 +743,7 @@ jobs:
           # PR at UNSTABLE and keeps every other route to merging it shut.
           # Failing here would therefore make the PR harder to land by hand
           # than if this workflow had never run.
-          if ! gh pr merge "$STRATEGY" "$PR_URL" 2>"$RUNNER_TEMP/merge.err"; then
+          if ! gh pr merge "$STRATEGY" "${MATCH_HEAD[@]}" "$PR_URL" 2>"$RUNNER_TEMP/merge.err"; then
             sed 's/^/  /' "$RUNNER_TEMP/merge.err" >&2 || true
             echo "::notice::Merge was refused — approved, not merged."
             exit 0

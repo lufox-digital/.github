@@ -47,6 +47,12 @@ GH_STUB = r"""#!/usr/bin/env bash
 set -euo pipefail
 d="$STUB_DIR"
 case "$*" in
+  "api graphql "*headRefOid*)
+    # The wake-up run's read of the pull request: state, queue entry, live
+    # head commit and the approvals with the commit each was given for.
+    [ ! -e "$d/wakeup.fail" ] || { echo "HTTP 502" >&2; exit 1; }
+    case " $* " in *" -F number=1 "*) ;; *) echo "wake-up read without the PR number" >&2; exit 2 ;; esac
+    cat "$d/wakeup.json" ;;
   "api graphql "*isInMergeQueue*)
     # The read-back: apply the shipped --jq program to the recorded pull
     # request, in the shape GraphQL returns it.
@@ -73,10 +79,13 @@ case "$*" in
   "pr view "*isInMergeQueue*)
     # The real gh refuses this field: `Unknown JSON field: "isInMergeQueue"`.
     echo 'Unknown JSON field: "isInMergeQueue"' >&2; exit 1 ;;
-  "pr view "*) echo false ;;
+  "pr view "*)
+    # An armed auto-merge request stays until it is disabled.
+    if [ -e "$d/armed" ] && [ ! -e "$d/disabled" ]; then echo true; else echo false; fi ;;
   "pr merge --disable-auto "*)
-    echo "$* after poll $(cat "$d/graphql.count")" >> "$d/merges"
-    [ ! -e "$d/disable.fail" ] || exit 1 ;;
+    echo "$* after poll $(cat "$d/graphql.count" 2>/dev/null || echo 0)" >> "$d/merges"
+    [ ! -e "$d/disable.fail" ] || exit 1
+    touch "$d/disabled" ;;
   "pr merge "*) echo "$* after poll $(cat "$d/graphql.count")" >> "$d/merges" ;;
   *) echo "unexpected gh call: $*" >&2; exit 2 ;;
 esac
@@ -158,12 +167,27 @@ def select(pages):
                                      check=True, capture_output=True, text=True).stdout)
 
 
-def gate(polls, rules=None, readback=None, fail=()):
+HEAD = "0123456789abcdef0123456789abcdef01234567"
+
+
+def wakeup_read(state="OPEN", queued=False, head=HEAD, approvals=(("github-actions", HEAD),)):
+    """The wake-up run's read of the pull request, as GraphQL returns it."""
+    return {"data": {"repository": {"pullRequest": {
+        "state": state, "isInMergeQueue": queued, "headRefOid": head,
+        "reviews": {"nodes": [{"author": {"login": login}, "commit": {"oid": oid}}
+                              for login, oid in approvals]}}}}}
+
+
+def gate(polls, rules=None, readback=None, fail=(), event="pull_request_target", wakeup=None, armed=False):
     """Run the step script; return (exit code, output, merge calls, polls made).
 
     `rules` is the base branch's rule list, `readback` the pull request as
     the GraphQL read-back returns it after the merge call (default: merged).
-    `fail` names stubbed calls that fail: "readback", "disable".
+    "fail" names stubbed calls that fail: "readback", "disable", "wakeup".
+    'event' is the event name the step runs under; 'wakeup' the pull request as
+    a run started by a completed check run reads it (default: open, not queued,
+    at HEAD and approved for it); 'armed' leaves an auto-merge request on the
+    pull request until it is disabled.
     """
     script = yq(STEP + " | .run")
     env_block = json.loads(yq(STEP + " | .env | to_json"))
@@ -177,6 +201,9 @@ def gate(polls, rules=None, readback=None, fail=()):
         if rules is not None:
             (stubs / "rules.json").write_text(json.dumps(rules))
         (stubs / "readback.json").write_text(json.dumps(readback or MERGED))
+        (stubs / "wakeup.json").write_text(json.dumps(wakeup or wakeup_read()))
+        if armed:
+            (stubs / "armed").write_text("")
         for name in fail:
             (stubs / f"{name}.fail").write_text("")
         env = {
@@ -188,8 +215,12 @@ def gate(polls, rules=None, readback=None, fail=()):
             "REPO": "netresearch/example",
             "BASE_REF": "main",
             "STRATEGY_OVERRIDE": "",
-            "CHECKS_TIMEOUT_MINUTES": "1",
+            "CHECKS_TIMEOUT_MINUTES": "2" if event == "workflow_run" else "1",
             "PR_NUMBER": "1",
+            "EVENT_NAME": event,
+            "HEAD_SHA": HEAD if event == "workflow_run" else "",
+            "WAKEUP_QUERY": env_block["WAKEUP_QUERY"],
+            "WAKEUP_SELECT": env_block["WAKEUP_SELECT"],
             "CHECKS_QUERY": env_block["CHECKS_QUERY"],
             "CHECKS_SELECT": env_block["CHECKS_SELECT"],
             "READBACK_QUERY": env_block["READBACK_QUERY"],
@@ -389,6 +420,124 @@ class GateTest(unittest.TestCase):
         self.assertEqual((code, len(merges)), (0, 1), output)
         self.assertIn("Added to the merge queue.", output)
         self.assertNotIn("::warning::", output)
+
+
+QUEUE = [{"type": "merge_queue"}]
+IN_QUEUE = dict(PR_585, autoMergeRequest=None, isInMergeQueue=True)
+URL = "https://github.com/lufox-digital/example/pull/1"
+
+
+class WakeupTest(unittest.TestCase):
+    """A run started by a completed check run (workflow_run) on a queue branch.
+
+    #639: the run of the pull request event gives up after
+    checks-timeout-minutes, long before a slow CI is done. The run the last
+    completed check starts makes one pass, re-reads everything and enqueues.
+    """
+
+    def wake(self, polls, **kw):
+        kw.setdefault("rules", QUEUE)
+        kw.setdefault("readback", IN_QUEUE)
+        return gate(polls, event="workflow_run", **kw)
+
+    def assert_not_enqueued(self, result, notice):
+        code, output, merges, polls = result
+        self.assertEqual((code, merges), (0, []), output)
+        self.assertIn(notice, output)
+
+    def test_green_checks_enqueue_the_commit_that_was_read(self):
+        code, output, merges, polls = self.wake([load("t3x-nr-vault-478")])
+        self.assertEqual(code, 0, output)
+        self.assertEqual(merges, [f"pr merge --merge --match-head-commit {HEAD} {URL} after poll 1"], output)
+        self.assertIn("Added to the merge queue.", output)
+
+    def test_no_auto_merge_request_is_ever_armed(self):
+        for readback in (IN_QUEUE, PR_585, MERGED):
+            with self.subTest(readback=readback):
+                code, output, merges, polls = self.wake([load("t3x-nr-vault-478")], readback=readback)
+                self.assertEqual(code, 0, output)
+                self.assertTrue(merges)
+                self.assertFalse([m for m in merges if " --auto" in m and "--disable-auto" not in m], merges)
+
+    def test_an_armed_request_is_cleared_before_the_enqueue(self):
+        code, output, merges, polls = self.wake([load("t3x-nr-vault-478")], armed=True)
+        self.assertEqual(code, 0, output)
+        self.assertEqual(merges, [f"pr merge --disable-auto {URL} after poll 0",
+                                  f"pr merge --merge --match-head-commit {HEAD} {URL} after poll 1"], output)
+
+    def test_a_request_that_cannot_be_cleared_stops_the_run(self):
+        code, output, merges, polls = self.wake([load("t3x-nr-vault-478")], armed=True, fail=("disable",))
+        self.assertEqual(code, 0, output)
+        self.assertEqual(merges, [f"pr merge --disable-auto {URL} after poll 0"], output)
+        self.assertIn("could not be cleared", output)
+
+    def test_a_running_check_ends_the_run_without_waiting(self):
+        # renovate/stability-days pending: the run is not held for it.
+        result = self.wake([load("t3x-nr-llm-1197")])
+        self.assert_not_enqueued(result, "Waiting for 1 check(s)... - not enqueued by this run")
+        self.assertEqual(result[3], 1)
+
+    def test_a_failed_check_is_not_enqueued(self):
+        self.assert_not_enqueued(self.wake([load("t3x-contexts-221")]), "2 check(s) failed")
+
+    def test_a_cancelled_check_without_a_replacement_is_not_enqueued(self):
+        self.assert_not_enqueued(self.wake([load("ldap-manager-717")]), "Waiting for a run to replace")
+
+    def test_an_empty_check_list_is_not_enqueued(self):
+        empty = rewrite(load("ldap-manager-717"), lambda n: False, lambda n: None)
+        self.assert_not_enqueued(self.wake([empty]), "No checks reported yet")
+
+    def test_an_approval_of_another_commit_is_not_enough(self):
+        other = "f" * 40
+        self.assert_not_enqueued(
+            self.wake([load("t3x-nr-vault-478")], wakeup=wakeup_read(approvals=(("github-actions", other),))),
+            f"No approval of commit {HEAD}")
+
+    def test_an_approval_by_someone_else_is_not_enough(self):
+        self.assert_not_enqueued(
+            self.wake([load("t3x-nr-vault-478")], wakeup=wakeup_read(approvals=(("someone", HEAD),))),
+            f"No approval of commit {HEAD}")
+
+    def test_a_pull_request_without_any_approval_is_not_enqueued(self):
+        self.assert_not_enqueued(self.wake([load("t3x-nr-vault-478")], wakeup=wakeup_read(approvals=())),
+                                 f"No approval of commit {HEAD}")
+
+    def test_a_branch_that_moved_on_is_not_enqueued(self):
+        moved = "e" * 40
+        self.assert_not_enqueued(
+            self.wake([load("t3x-nr-vault-478")],
+                      wakeup=wakeup_read(head=moved, approvals=(("github-actions", moved),))),
+            "The branch moved on")
+
+    def test_a_queued_pull_request_is_left_alone(self):
+        self.assert_not_enqueued(self.wake([load("t3x-nr-vault-478")], wakeup=wakeup_read(queued=True)),
+                                 "already in the merge queue")
+
+    def test_a_closed_pull_request_is_left_alone(self):
+        for state in ("CLOSED", "MERGED"):
+            with self.subTest(state=state):
+                self.assert_not_enqueued(self.wake([load("t3x-nr-vault-478")], wakeup=wakeup_read(state=state)),
+                                         "no longer open")
+
+    def test_an_unreadable_pull_request_is_not_enqueued(self):
+        self.assert_not_enqueued(self.wake([load("t3x-nr-vault-478")], fail=("wakeup",)),
+                                 "Could not read the pull request")
+
+    def test_a_branch_without_a_merge_queue_is_left_to_the_event_run(self):
+        for rules in ([], [{"type": "required_status_checks"}]):
+            with self.subTest(rules=rules):
+                result = self.wake([load("t3x-nr-vault-478")], rules=rules)
+                self.assert_not_enqueued(result, "has no merge queue")
+                self.assertEqual(result[3], 0)
+
+    def test_the_pull_request_event_still_waits_and_enqueues_without_a_head_binding(self):
+        # The path of every existing caller: it polls, and merges the URL alone.
+        code, output, merges, polls = gate([load("t3x-nr-llm-1197")], rules=QUEUE)
+        self.assertEqual((code, merges), (0, []), output)
+        self.assertIn("did not all pass within 1 minutes", output)
+        self.assertGreater(polls, 1)
+        code, output, merges, polls = gate([load("t3x-nr-vault-478")], rules=QUEUE, readback=IN_QUEUE)
+        self.assertEqual(merges, [f"pr merge --merge {URL} after poll 1"], output)
 
 
 if __name__ == "__main__":

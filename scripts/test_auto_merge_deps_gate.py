@@ -70,7 +70,8 @@ def value(text: str, context: dict):
 FUNCTIONS = {
     "contains": lambda seq, item: item in seq,
     "startsWith": lambda value, prefix: isinstance(value, str) and value.startswith(prefix),
-    "label_names": lambda pr: [label["name"] for label in pr.get("labels", [])],
+    # A payload without a pull request (workflow_run) has no labels, not an error.
+    "label_names": lambda pr: [label["name"] for label in pr.get("labels", [])] if isinstance(pr, dict) else [],
 }
 
 
@@ -242,7 +243,7 @@ class LabelStepTest(unittest.TestCase):
 
     URL = "https://github.com/lufox-digital/example/pull/1"
 
-    def run_step(self, view=None, fail=False, disable_fails=False):
+    def run_step(self, view=None, fail=False, disable_fails=False, url=None):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = pathlib.Path(tmp)
             bin_dir = tmp / "bin"
@@ -258,7 +259,8 @@ class LabelStepTest(unittest.TestCase):
             output = tmp / "output"
             output.touch()
             env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "STUB_DIR": str(tmp),
-                   "GITHUB_OUTPUT": str(output), "PR_URL": self.URL,
+                   "GITHUB_OUTPUT": str(output),
+                   "PR_URL": self.URL if url is None else url,
                    "HOLD_SELECT": expression(LABELS_STEP + " | .env.HOLD_SELECT")}
             script = expression(LABELS_STEP + " | .run")
             result = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True)
@@ -301,6 +303,12 @@ class LabelStepTest(unittest.TestCase):
         self.assert_stopped(result, output)
         self.assertIn("may still be armed", result.stdout)
 
+    def test_no_url_stops_without_a_call(self):
+        # A wake-up run whose pull request could not be resolved has none.
+        result, output, calls = self.run_step(self.pr(), url="")
+        self.assert_stopped(result, output)
+        self.assertEqual(calls, [])
+
     def test_failed_read_stops(self):
         result, output, calls = self.run_step(self.pr(), fail=True)
         self.assert_stopped(result, output)
@@ -314,6 +322,179 @@ class LabelStepTest(unittest.TestCase):
                 self.assert_stopped(result, output)
                 self.assertIn("::warning::Could not read the labels", result.stdout)
                 self.assertEqual(len(calls), 1, calls)
+
+
+def wakeup_context(**kw) -> dict:
+    """A run started by a completed check run: the payload holds no pull request."""
+    run = {"conclusion": "success", "event": "pull_request", "actor": {"login": "renovate[bot]"},
+           "head_branch": "renovate/x", "head_repository": {"full_name": REPO}}
+    run.update(kw)
+    return {"github": {"repository": REPO, "event_name": "workflow_run", "actor": "someone",
+                       "event": {"workflow_run": run}},
+            "inputs": {"safe_updates_only": False},
+            "steps": {"labels": {"outputs": {"proceed": "true"}}, "metadata": {"outputs": {}}}}
+
+
+class WakeupConditionTest(unittest.TestCase):
+    """Which completed check runs start the job, and what the later steps do with them."""
+
+    def starts(self, **kw) -> bool:
+        return evaluate(JOB_IF, wakeup_context(**kw))
+
+    def test_a_green_pull_request_run_on_a_renovate_branch_starts_it(self):
+        self.assertTrue(self.starts())
+
+    def test_a_run_that_did_not_succeed_does_not(self):
+        for conclusion in ("failure", "cancelled", "skipped", "timed_out", None):
+            with self.subTest(conclusion=conclusion):
+                self.assertFalse(self.starts(conclusion=conclusion))
+
+    def test_only_a_run_of_a_pull_request_event_does(self):
+        for event in ("push", "merge_group", "pull_request_target", "schedule", "workflow_dispatch"):
+            with self.subTest(event=event):
+                self.assertFalse(self.starts(event=event))
+
+    def test_a_run_a_person_started_does_not(self):
+        # The actor of the run that tested the head commit pushed it.
+        self.assertFalse(self.starts(actor={"login": "someone"}))
+
+    def test_dependabot_is_not_part_of_the_wake_up(self):
+        # Its safe-updates-only decision needs the metadata of the pull request event.
+        self.assertFalse(self.starts(actor={"login": "dependabot[bot]"}, head_branch="dependabot/x"))
+
+    def test_another_branch_does_not(self):
+        for branch in ("main", "feature/renovate/x", "dependabot/x", "sync/template-skill"):
+            with self.subTest(branch=branch):
+                self.assertFalse(self.starts(head_branch=branch))
+
+    def test_a_fork_does_not(self):
+        self.assertFalse(self.starts(head_repository={"full_name": "someone/example-skill"}))
+
+    def test_the_pull_request_event_condition_is_the_old_one(self):
+        # With another event name the old clause is not reachable.
+        ctx = context(author="renovate[bot]", actor="renovate[bot]", ref="renovate/x")
+        self.assertTrue(evaluate(JOB_IF, ctx))
+        ctx["github"]["event_name"] = "workflow_run"
+        self.assertFalse(evaluate(JOB_IF, ctx))
+
+    def test_the_wake_up_never_approves_and_the_event_run_still_does(self):
+        approve_if = expression('.jobs.auto-merge.steps[] | select(.name == "Approve PR") | .if')
+        self.assertFalse(evaluate(approve_if, wakeup_context()))
+        ctx = context(author="renovate[bot]", actor="renovate[bot]", ref="renovate/x")
+        ctx["github"]["event_name"] = "pull_request_target"
+        self.assertTrue(evaluate(approve_if, ctx))
+
+    def test_the_wake_up_reaches_the_merge_step_with_every_input_setting(self):
+        for safe_only in (True, False):
+            with self.subTest(safe_only=safe_only):
+                ctx = wakeup_context()
+                ctx["inputs"]["safe_updates_only"] = safe_only
+                self.assertTrue(evaluate(STEP_IF, ctx))
+
+    def test_a_hold_label_or_unread_labels_stop_the_wake_up(self):
+        for proceed in ("false", None):
+            with self.subTest(proceed=proceed):
+                ctx = wakeup_context()
+                ctx["steps"]["labels"] = {} if proceed is None else {"outputs": {"proceed": proceed}}
+                self.assertFalse(evaluate(STEP_IF, ctx))
+
+    def test_each_wake_up_head_commit_has_one_group_and_other_events_a_group_each(self):
+        concurrency = json.loads(expression(".jobs.auto-merge.concurrency | to_json"))
+        self.assertEqual(concurrency["group"],
+                         "auto-merge-deps-" + "$" + "{{ github.event.workflow_run.head_sha || github.run_id }}")
+        self.assertIs(concurrency["cancel-in-progress"], False)
+
+
+RESOLVE_STEP = '.jobs.auto-merge.steps[] | select(.name == "Resolve pull request")'
+RESOLVE_STUB = r"""#!/usr/bin/env bash
+set -euo pipefail
+d="$STUB_DIR"
+echo "$*" >> "$d/calls"
+case "$*" in
+  "api repos/"*"/pulls/"*)
+    [ ! -e "$d/pr.fail" ] || { echo "HTTP 502" >&2; exit 1; }
+    cat "$d/pr.json" ;;
+  *) echo "unexpected gh call: $*" >&2; exit 2 ;;
+esac
+"""
+SHA = "0123456789abcdef0123456789abcdef01234567"
+
+
+def open_pull_request(**kw):
+    pr = {"state": "open", "number": 7, "html_url": "https://github.com/lufox-digital/example-skill/pull/7",
+          "head": {"sha": SHA, "ref": "renovate/x", "repo": {"full_name": REPO}},
+          "base": {"ref": "main", "repo": {"full_name": REPO}}, "user": {"login": "renovate[bot]"}}
+    for key, value in kw.items():
+        node = pr
+        *path, last = key.split("__")
+        for part in path:
+            node = node[part]
+        node[last] = value
+    return pr
+
+
+class ResolveStepTest(unittest.TestCase):
+    """Run the shipped "Resolve pull request" script with a stubbed gh."""
+
+    def run_step(self, prs=None, pr=None, fail=False, head_sha=SHA, branch="renovate/x"):
+        prs = [{"number": 7}] if prs is None else prs
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = pathlib.Path(tmp)
+            (tmp / "bin").mkdir()
+            gh = tmp / "bin" / "gh"
+            gh.write_text(RESOLVE_STUB)
+            gh.chmod(0o755)
+            (tmp / "pr.json").write_text(json.dumps(pr or open_pull_request()))
+            if fail:
+                (tmp / "pr.fail").touch()
+            output = tmp / "output"
+            output.touch()
+            env = {**os.environ, "PATH": f"{tmp / 'bin'}:{os.environ['PATH']}", "STUB_DIR": str(tmp),
+                   "GITHUB_OUTPUT": str(output), "GH_TOKEN": "stub", "REPO": REPO,
+                   "RUN_PRS": prs if isinstance(prs, str) else json.dumps(prs),
+                   "RUN_HEAD_SHA": head_sha, "RUN_HEAD_BRANCH": branch,
+                   "PR_SELECT": expression(RESOLVE_STEP + " | .env.PR_SELECT")}
+            result = subprocess.run(["bash", "-c", expression(RESOLVE_STEP + " | .run")], env=env,
+                                    capture_output=True, text=True)
+            return result, output.read_text().splitlines()
+
+    def assert_nothing(self, outcome, notice):
+        result, output = outcome
+        self.assertEqual((result.returncode, output), (0, []), result.stdout + result.stderr)
+        self.assertIn(notice, result.stdout)
+
+    def test_the_pull_request_of_the_run_is_found(self):
+        result, output = self.run_step()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(output, ["url=https://github.com/lufox-digital/example-skill/pull/7", "number=7",
+                                  "base=main"])
+
+    def test_no_pull_request_or_several_are_not_guessed(self):
+        self.assert_nothing(self.run_step(prs=[]), "belongs to 0 pull requests")
+        self.assert_nothing(self.run_step(prs=[{"number": 7}, {"number": 8}]), "belongs to 2 pull requests")
+
+    def test_an_unreadable_list_or_number_stops(self):
+        self.assert_nothing(self.run_step(prs="not a list"), "The event holds no pull request list")
+        self.assert_nothing(self.run_step(prs=[{"number": "7; id"}]), "not a number")
+
+    def test_a_branch_that_moved_on_stops(self):
+        self.assert_nothing(self.run_step(head_sha="f" * 40), "not an open Renovate pull request")
+
+    def test_a_pull_request_that_is_not_open_stops(self):
+        self.assert_nothing(self.run_step(pr=open_pull_request(state="closed")), "not an open Renovate")
+
+    def test_a_pull_request_of_someone_else_stops(self):
+        self.assert_nothing(self.run_step(pr=open_pull_request(user__login="someone")), "not an open Renovate")
+
+    def test_a_fork_stops(self):
+        self.assert_nothing(self.run_step(pr=open_pull_request(head__repo__full_name="someone/example-skill")),
+                            "not an open Renovate")
+
+    def test_another_branch_name_stops(self):
+        self.assert_nothing(self.run_step(branch="renovate/y"), "not an open Renovate")
+
+    def test_a_failed_read_stops(self):
+        self.assert_nothing(self.run_step(fail=True), "Could not read pull request #7")
 
 
 class MergeTokenTest(unittest.TestCase):
