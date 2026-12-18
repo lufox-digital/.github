@@ -265,6 +265,7 @@ def stability_state(pages: list) -> str | None:
 # organisation on 2026-12-18: merged 754, checks_timed_out 159, failed_checks 27, manual 3,
 # merge_conflict 3): a createdAt and a reason, not the pull request's head.
 RETRY_AFTER = datetime.timedelta(hours=24)
+PERSON_LABEL = "deps-no-automerge"
 
 
 def utc(stamp: str) -> datetime.datetime:
@@ -273,27 +274,29 @@ def utc(stamp: str) -> datetime.datetime:
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=datetime.timezone.utc)
 
 
-def removed_from_queue(pr: dict, now: datetime.datetime | None = None) -> str | None:
+def removed_from_queue(pr: dict, now: datetime.datetime | None = None) -> tuple[str, bool] | None:
     """Why the merge queue's latest removal of this pull request holds it, if it does.
 
-    Any removal, whatever the reason and whoever caused it, holds the pull request until
-    24 hours after the latest one; then it is tried again. The event carries no head and
-    is compared with nothing else. Two limits follow: a person's manual removal is
-    overridden after 24 hours (remove it again or close the pull request to stop that),
-    and a new head that Renovate pushes after a removal waits up to 24 hours.
+    Returns (text, by_a_person). A removal by a person (reason "manual") always holds: the
+    caller turns it into the hold label, so it stays in force until someone removes the label.
+    Any other removal, whatever the reason, holds until 24 hours after the latest one and
+    then the pull request is tried again. The event carries no head and is compared with
+    nothing else, so a new head that Renovate pushes after such a removal waits up to 24 hours.
     """
     events = pr["timelineItems"]
     if not events["filteredCount"]:
         return None
     dated = [(utc(e["createdAt"]), e) for e in events["nodes"] if e.get("createdAt")]
     if not dated:
-        return f"the merge queue removed it {events['filteredCount']} time(s) before and the date is unknown"
+        return f"the merge queue removed it {events['filteredCount']} time(s) before and the date is unknown", False
     removed, latest = max(dated, key=lambda pair: pair[0])
+    if latest.get("reason") == "manual":
+        return f"removed by a person ({removed.strftime('%Y-%m-%dT%H:%M:%SZ')})", True
     retry = removed + RETRY_AFTER
     if (now or datetime.datetime.now(datetime.timezone.utc)) < retry:
         return (f"the merge queue removed it on {removed.strftime('%Y-%m-%dT%H:%M:%SZ')} "
                 f"({latest.get('reason') or 'no reason'}); "
-                f"it is tried again at most once per 24 hours, next after {retry.strftime('%Y-%m-%dT%H:%M:%SZ')}")
+                f"it is tried again at most once per 24 hours, next after {retry.strftime('%Y-%m-%dT%H:%M:%SZ')}"), False
     return None
 
 
@@ -336,8 +339,19 @@ def evaluate(programs: Programs, owner: str, repo: str, number: int, dry_run: bo
     if not approvals:
         return "skip", f"no approval of {head[:7]} by {APPROVER}"
     removal = removed_from_queue(pr)
+    if removal and not removal[1]:
+        return "skip", removal[0]
     if removal:
-        return "skip", removal
+        # A person took it out of the queue: their decision stays in force through the hold label
+        # that auto-merge-deps.yml honours too, not through a clock.
+        if dry_run:
+            return "skip", f"removed by a person; would label {PERSON_LABEL} (remove the label to allow merging)"
+        try:
+            run(["gh", "api", "-X", "POST", f"repos/{owner}/{repo}/issues/{number}/labels",
+                 "-f", f"labels[]={PERSON_LABEL}"])
+        except Unreadable as error:
+            return "error", f"removed by a person, but labelling it {PERSON_LABEL} failed: {error}"
+        return "skip", f"removed by a person; labelled {PERSON_LABEL} (remove the label to allow merging)"
 
     pages = read_with_retries(programs.checks_query, {"owner": owner, "repo": repo, "number": number}, paginate=True)
     stability = stability_state(pages)
@@ -361,14 +375,18 @@ def evaluate(programs: Programs, owner: str, repo: str, number: int, dry_run: bo
 
     if state["armed"]:
         graphql(DISABLE_AUTO_MUTATION, {"id": pr["id"]})
-        again = read_pull_request(owner, repo, number)
-        if not again:
-            return "error", "the pull request could not be read again after the auto-merge request was cleared"
-        if again["autoMergeRequest"] is not None:
-            return "error", "an armed auto-merge request could not be cleared"
-        head = again["headRefOid"]
-        if head != pr["headRefOid"]:
-            return "skip", "the branch moved while the auto-merge request was cleared"
+    # Read once more right before the enqueue: a hold label or a push since the first read counts.
+    again = read_pull_request(owner, repo, number)
+    if not again:
+        return "error", "the pull request could not be read again before the enqueue"
+    if state["armed"] and again["autoMergeRequest"] is not None:
+        return "error", "an armed auto-merge request could not be cleared"
+    held = jq(programs.hold_select, {"labels": again["labels"]["nodes"], "autoMergeRequest": None})["hold"]
+    if held:
+        return "skip", "hold label " + ", ".join(held) + " set while it was checked"
+    head = again["headRefOid"]
+    if head != pr["headRefOid"]:
+        return "skip", "the branch moved while it was checked"
     try:
         answer = graphql(ENQUEUE_MUTATION, {"id": pr["id"], "oid": head})
     except Unreadable as error:

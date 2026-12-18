@@ -31,7 +31,7 @@ import json, os, pathlib, sys
 d = pathlib.Path(os.environ["STUB_DIR"])
 args = sys.argv[1:]
 scenario = json.loads((d / "scenario.json").read_text())
-query = next(a[len("query="):] for a in args if a.startswith("query="))
+query = next((a[len("query="):] for a in args if a.startswith("query=")), "")
 fields = {a.split("=", 1)[0]: a.split("=", 1)[1] for a in args if "=" in a and not a.startswith("query=")}
 
 
@@ -52,6 +52,12 @@ def fail(message, code=1):
     sys.exit(code)
 
 
+if args[:3] == ["api", "-X", "POST"] and args[3].endswith("/labels"):
+    log("label", path=args[3], labels=[a for a in args if a.startswith("labels[]=")])
+    if scenario.get("label_fail"):
+        fail("HTTP 403: Resource not accessible by integration")
+    print("[]")
+    sys.exit(0)
 assert args[:2] == ["api", "graphql"], args
 if "search(" in query:
     assert "--paginate" in args and "--slurp" in args, args
@@ -91,6 +97,8 @@ else:
     if n <= scenario.get("read_fail_first", 0):
         fail("HTTP 502")
     pr = json.loads(json.dumps(scenario.get("pr_by_number", {}).get(str(fields["number"]), scenario["pr"])))
+    if scenario.get("late_label") and n >= 2:
+        pr["labels"]["nodes"].append({"name": scenario["late_label"]})
     if scenario.get("moved_on_enqueue") and (d / "enqueue_attempted").exists():
         pr["headRefOid"] = "e" * 40
     if scenario.get("read_fail_after_enqueue") and (d / "enqueue_attempted").exists():
@@ -441,9 +449,8 @@ class DecisionTest(unittest.TestCase):
     # 2026-12-18 (1000 results, open and merged): merged 754, checks_timed_out 159, failed_checks 27,
     # manual 3, merge_conflict 3. The open ones carried checks_timed_out (5) and merge_conflict (1).
 
-    def test_any_removal_waits_24_hours_and_is_then_tried_once_more(self):
-        # A person's removal ("manual") is no exception: the limit is documented, not guarded.
-        for reason in ("manual", "checks_timed_out", "failed_checks", "merge_conflict", "merged", "a_reason_nobody_recorded", None):
+    def test_any_other_removal_waits_24_hours_and_is_then_tried_once_more(self):
+        for reason in ("checks_timed_out", "failed_checks", "merge_conflict", "merged", "a_reason_nobody_recorded", None):
             with self.subTest(f"{reason} 23 hours ago"):
                 code, output, calls = self.removed((ago(23), reason))
                 self.assertEqual(code, 0, output)
@@ -459,13 +466,72 @@ class DecisionTest(unittest.TestCase):
         for name, events, outcome in (
                 ("a fresh timeout after an old one", [(ago(40), "checks_timed_out"), (ago(1), "checks_timed_out")], []),
                 ("a fresh failure after an old person", [(ago(90), "manual"), (ago(1), "failed_checks")], []),
-                ("a fresh person after an old failure", [(ago(40), "failed_checks"), (ago(1), "manual")], []),
                 ("the latest listed first", [(ago(1), "failed_checks"), (ago(40), "failed_checks")], []),
-                ("two old removals", [(ago(90), "failed_checks"), (ago(40), "manual")], ["enqueue"])):
+                ("two old removals", [(ago(90), "failed_checks"), (ago(40), "merge_conflict")], ["enqueue"]),
+                ("a person long ago, then a failure a day ago", [(ago(90), "manual"), (ago(25), "failed_checks")], ["enqueue"])):
             with self.subTest(name):
                 code, output, calls = self.removed(*events)
                 self.assertEqual(code, 0, output)
                 self.assertEqual(changes(calls), outcome, output)
+
+    def labelled(self, *events, **kw):
+        nodes = [{"createdAt": created, "reason": reason} for created, reason in events]
+        pr = pull_request(timelineItems={"filteredCount": len(nodes), "nodes": nodes}, **kw)
+        return pr
+
+    def test_a_removal_by_a_person_is_kept_through_the_hold_label(self):
+        message = "skip - removed by a person; labelled deps-no-automerge (remove the label to allow merging)"
+        for age in (1, 25, 24 * 90):
+            with self.subTest(hours=age):
+                code, output, calls = run_script(scenario(pr=self.labelled((ago(age), "manual"))))
+                self.assertEqual(code, 0, output)
+                self.assertIn(message, output)
+                self.assertEqual(changes(calls), [], output)
+                labels = [c for c in calls if c["kind"] == "label"]
+                self.assertEqual(len(labels), 1, output)
+                self.assertEqual(labels[0]["path"], "repos/" + ORG + "/example/issues/1/labels")
+                self.assertEqual(labels[0]["labels"], ["labels[]=deps-no-automerge"])
+
+    def test_the_label_is_added_once_because_the_next_run_sees_it_as_a_hold(self):
+        for label in ("deps-no-automerge", "deps-major"):
+            with self.subTest(label):
+                pr = self.labelled((ago(1), "manual"), labels={"nodes": [{"name": label}]})
+                code, output, calls = run_script(scenario(pr=pr))
+                self.assertEqual(code, 0, output)
+                self.assertIn(f"skip - hold label {label}", output)
+                self.assertNotIn("label", kinds(calls))
+                self.assertEqual(changes(calls), [], output)
+
+    def test_a_removal_by_a_person_is_only_reported_in_a_dry_run(self):
+        code, output, calls = run_script(scenario(pr=self.labelled((ago(1), "manual"))), "--dry-run")
+        self.assertEqual(code, 0, output)
+        self.assertIn("skip - removed by a person; would label deps-no-automerge", output)
+        self.assertNotIn("label", kinds(calls))
+
+    def test_a_label_call_that_fails_is_an_error_for_that_pull_request_only(self):
+        search = search_pages(candidate(1), candidate(2))
+        by_number = {"1": self.labelled((ago(1), "manual")), "2": pull_request()}
+        code, output, calls = run_script(scenario(search=search, pr_by_number=by_number, pr=pull_request(),
+                                                  label_fail=True))
+        self.assertEqual(code, 1, output)
+        self.assertIn("example#1: error - removed by a person, but labelling it deps-no-automerge failed", output)
+        self.assertIn("example#2: enqueue", output)
+        self.assertEqual([c["id"] for c in calls if c["kind"] == "enqueue"], [by_number["2"]["id"]], output)
+
+    def test_no_other_removal_adds_a_label(self):
+        for reason in ("checks_timed_out", "failed_checks", "merge_conflict", None):
+            with self.subTest(reason):
+                code, output, calls = run_script(scenario(pr=self.labelled((ago(1), reason))))
+                self.assertEqual(code, 0, output)
+                self.assertNotIn("label", kinds(calls))
+
+    def test_a_hold_label_set_after_the_first_read_stops_the_enqueue(self):
+        for label in ("deps-no-automerge", "deps-major"):
+            with self.subTest(label):
+                code, output, calls = run_script(scenario(late_label=label))
+                self.assertEqual(code, 0, output)
+                self.assertIn(f"skip - hold label {label} set while it was checked", output)
+                self.assertEqual(changes(calls), [], output)
 
     def test_removal_times_are_compared_as_instants_whatever_offset_they_are_written_in(self):
         # createdAt is parsed with its offset: written as text, "-12:00" makes a later instant look
@@ -526,15 +592,16 @@ class DecisionTest(unittest.TestCase):
         self.assertNotIn("enqueue", kinds(calls))
 
     def test_the_entry_the_mutation_returned_is_the_success_and_its_position_is_logged(self):
-        # The read-back may lag behind the mutation, so an entry with an id is enough, and no read follows.
+        # The read-back may lag behind the mutation, so an entry with an id is enough: after the two
+        # reads before the enqueue (the decision and the last look at labels and head) no read follows.
         code, output, calls = run_script(scenario(not_queued_after_enqueue=True))
         self.assertEqual(code, 0, output)
         self.assertIn(f"{ORG}/example#1: enqueue - 0123456 approved, ", output)
         self.assertIn("queue position 1", output)
-        self.assertEqual(kinds(calls).count("read"), 1, output)
+        self.assertEqual(kinds(calls).count("read"), 2, output)
 
     def test_without_an_entry_the_read_back_is_tried_three_times_before_it_is_an_error(self):
-        for hidden, code_expected, reads in ((0, 0, 2), (2, 0, 4), (3, 1, 4)):
+        for hidden, code_expected, reads in ((0, 0, 3), (2, 0, 5), (3, 1, 5)):
             with self.subTest(hidden_reads=hidden):
                 code, output, calls = run_script(scenario(no_entry=True, hidden_reads=hidden))
                 self.assertEqual(code, code_expected, output)

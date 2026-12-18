@@ -119,12 +119,14 @@ repositories; the mint step asks for exactly these five. While the installation 
 inactive: a second mint without the two read permissions tells that refusal from
 a broken App, and the run prints one warning and ends green without reading
 anything; when that mint fails too, the job fails. Pull requests with a review
-that asks for changes are skipped. So is one the merge queue removed, whatever the reason and
-whoever caused it: it waits until 24 hours after the latest removal and is then tried
-once more, so a real failing merge_group check costs one merge-group run per day. Two
-limits follow: a person's manual removal is overridden after 24 hours (remove it again
-or close the pull request to stop that), and a new head that Renovate pushes after a
-removal waits up to 24 hours. The search accepts a count that moved between its pages and
+that asks for changes are skipped. So is one the merge queue removed: for any reason but a person's it waits
+until 24 hours after the latest removal and is then tried once more, so a real failing
+merge_group check costs one merge-group run per day, and a new head that Renovate
+pushes after such a removal waits up to 24 hours. A removal by a person (`manual`)
+adds the label `deps-no-automerge`, which `auto-merge-deps.yml` honours too, and
+skips; the person's decision stays in force until someone removes the label (a dry run
+only reports it). The labels are read again right before the enqueue. A failed label
+call is an error for that pull request alone. The search accepts a count that moved between its pages and
 fails only at its 1000-result cap; one pull request that raises an unexpected
 exception is an error of its own and the rest are still decided. Only a refusal about the pull request's own
 state is a skip at the enqueue: a GraphQL error of type UNPROCESSABLE, any error on the
