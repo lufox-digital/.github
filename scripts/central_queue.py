@@ -349,7 +349,7 @@ def evaluate(programs: Programs, owner: str, repo: str, number: int, dry_run: bo
         if head != pr["headRefOid"]:
             return "skip", "the branch moved while the auto-merge request was cleared"
     try:
-        graphql(ENQUEUE_MUTATION, {"id": pr["id"], "oid": head})
+        answer = graphql(ENQUEUE_MUTATION, {"id": pr["id"], "oid": head})
     except Unreadable as error:
         # A push between the read and the enqueue is refused for the stale expectedHeadOid, in
         # wording nobody has recorded: ask the pull request instead of the message.
@@ -364,15 +364,24 @@ def evaluate(programs: Programs, owner: str, repo: str, number: int, dry_run: bo
             # request's state, not a fault of this run; the next run asks again.
             return "skip", f"GitHub refused the enqueue: {str(error).split(': ', 1)[-1][:160]}"
         return "error", f"enqueue failed: {error}"
-    after = read_pull_request(owner, repo, number)
+    # The entry the mutation returned is the proof; the read-back may lag behind it.
+    entry = (((answer.get("data") or {}).get("enqueuePullRequest") or {}).get("mergeQueueEntry") or {})
+    if entry.get("id"):
+        position = f", queue position {entry['position']}" if entry.get("position") is not None else ""
+        return "enqueue", f"{head[:7]} approved, {green}{position}"
+    # No entry in the answer: ask the pull request, twice more after a pause.
+    for attempt in range(3):
+        after = read_pull_request(owner, repo, number)
+        if after and after["state"] == "MERGED":
+            # A queue with nothing ahead can merge the pull request before this read.
+            return "enqueue", f"{head[:7]} approved, {green}, merged at once"
+        if after and after["isInMergeQueue"]:
+            return "enqueue", f"{head[:7]} approved, {green}"
+        if attempt < 2:
+            time.sleep(RETRY_PAUSE_SECONDS)
     if not after:
         return "error", "the enqueue call succeeded but the pull request could not be read back"
-    if after["state"] == "MERGED":
-        # A queue with nothing ahead can merge the pull request before this read.
-        return "enqueue", f"{head[:7]} approved, {green}, merged at once"
-    if not after["isInMergeQueue"]:
-        return "error", "the enqueue call succeeded but the pull request is not in the queue"
-    return "enqueue", f"{head[:7]} approved, {green}"
+    return "error", "the enqueue call succeeded but the pull request is not in the queue"
 
 
 def main(argv: list[str]) -> int:

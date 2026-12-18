@@ -66,7 +66,8 @@ elif "enqueuePullRequest" in query:
     if scenario.get("enqueue_fail"):
         fail(scenario["enqueue_fail"])
     (d / "queued").write_text("1")
-    print(json.dumps({"data": {"enqueuePullRequest": {"mergeQueueEntry": {"id": "e", "position": 1}}}}))
+    entry = None if scenario.get("no_entry") else {"id": "e", "position": 1}
+    print(json.dumps({"data": {"enqueuePullRequest": {"mergeQueueEntry": entry}}}))
 elif "disablePullRequestAutoMerge" in query:
     log("disable", id=fields["id"])
     if scenario.get("disable_fail"):
@@ -100,7 +101,8 @@ else:
         pr["headRefOid"] = "e" * 40
     if (d / "disabled").exists() and not scenario.get("stays_armed"):
         pr["autoMergeRequest"] = None
-    if (d / "queued").exists() and not scenario.get("not_queued_after_enqueue"):
+    if (d / "queued").exists() and not scenario.get("not_queued_after_enqueue") \
+            and count("after_enqueue") > scenario.get("hidden_reads", 0):
         if scenario.get("merged_after_enqueue"):
             pr["state"] = "MERGED"
         else:
@@ -421,7 +423,7 @@ class DecisionTest(unittest.TestCase):
 
     def test_a_pull_request_that_merged_at_once_is_a_success(self):
         # A queue with nothing ahead can merge it before the read-back (state MERGED, not queued).
-        code, output, calls = run_script(scenario(merged_after_enqueue=True))
+        code, output, calls = run_script(scenario(merged_after_enqueue=True, no_entry=True))
         self.assertEqual(code, 0, output)
         self.assertIn(f"{ORG}/example#1: enqueue - ", output)
         self.assertIn("merged at once", output)
@@ -527,8 +529,25 @@ class DecisionTest(unittest.TestCase):
         self.assertIn("error - the pull request could not be read again", output)
         self.assertNotIn("enqueue", kinds(calls))
 
+    def test_the_entry_the_mutation_returned_is_the_success_and_its_position_is_logged(self):
+        # The read-back may lag behind the mutation, so an entry with an id is enough, and no read follows.
+        code, output, calls = run_script(scenario(not_queued_after_enqueue=True))
+        self.assertEqual(code, 0, output)
+        self.assertIn(f"{ORG}/example#1: enqueue - 0123456 approved, ", output)
+        self.assertIn("queue position 1", output)
+        self.assertEqual(kinds(calls).count("read"), 1, output)
+
+    def test_without_an_entry_the_read_back_is_tried_three_times_before_it_is_an_error(self):
+        for hidden, code_expected, reads in ((0, 0, 2), (2, 0, 4), (3, 1, 4)):
+            with self.subTest(hidden_reads=hidden):
+                code, output, calls = run_script(scenario(no_entry=True, hidden_reads=hidden))
+                self.assertEqual(code, code_expected, output)
+                self.assertEqual(kinds(calls).count("read"), reads, output)
+                if code_expected:
+                    self.assertIn("error - the enqueue call succeeded but the pull request is not in the queue", output)
+
     def test_a_pull_request_that_cannot_be_read_back_after_the_enqueue_is_an_error(self):
-        code, output, calls = run_script(scenario(gone_after_enqueue=True))
+        code, output, calls = run_script(scenario(gone_after_enqueue=True, no_entry=True))
         self.assertEqual(code, 1, output)
         self.assertIn("error - the enqueue call succeeded but the pull request could not be read back", output)
 
@@ -554,7 +573,7 @@ class DecisionTest(unittest.TestCase):
                 self.assertIn(text, output)
 
 
-        code, output, _ = run_script(scenario(not_queued_after_enqueue=True))
+        code, output, _ = run_script(scenario(not_queued_after_enqueue=True, no_entry=True))
         self.assertEqual(code, 1, output)
         self.assertIn("not in the queue", output)
 
