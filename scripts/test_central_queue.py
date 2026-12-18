@@ -158,8 +158,7 @@ def pull_request(**kw):
           "labels": {"nodes": []}, "autoMergeRequest": None, "reviewDecision": None,
           "latestReviews": {"nodes": []},
           "timelineItems": {"filteredCount": 0, "nodes": []},
-          "reviews": {"nodes": [{"author": {"login": "github-actions"}, "commit": {"oid": HEAD},
-                                 "submittedAt": ago(24 * 365)}]}}
+          "reviews": {"nodes": [{"author": {"login": "github-actions"}, "commit": {"oid": HEAD}}]}}
     pr.update(kw)
     return pr
 
@@ -442,19 +441,11 @@ class DecisionTest(unittest.TestCase):
     # 2026-12-18 (1000 results, open and merged): merged 754, checks_timed_out 159, failed_checks 27,
     # manual 3, merge_conflict 3. The open ones carried checks_timed_out (5) and merge_conflict (1).
 
-    def test_a_removal_by_a_person_holds_until_a_person_enqueues_it(self):
-        for age in (1, 25, 24 * 90):
-            with self.subTest(hours=age):
-                code, output, calls = self.removed((ago(age), "manual"))
-                self.assertEqual(code, 0, output)
-                self.assertIn("skip - removed by a person (", output)
-                self.assertIn("); enqueue by hand", output)
-                self.assertEqual(changes(calls), [], output)
-
-    def test_a_removal_for_any_other_reason_waits_24_hours_and_is_then_tried_once_more(self):
-        for reason in ("checks_timed_out", "failed_checks", "merge_conflict", "merged", "a_reason_nobody_recorded", None):
-            with self.subTest(f"{reason} an hour ago"):
-                code, output, calls = self.removed((ago(1), reason))
+    def test_any_removal_waits_24_hours_and_is_then_tried_once_more(self):
+        # A person's removal ("manual") is no exception: the limit is documented, not guarded.
+        for reason in ("manual", "checks_timed_out", "failed_checks", "merge_conflict", "merged", "a_reason_nobody_recorded", None):
+            with self.subTest(f"{reason} 23 hours ago"):
+                code, output, calls = self.removed((ago(23), reason))
                 self.assertEqual(code, 0, output)
                 self.assertIn("skip - the merge queue removed it on ", output)
                 self.assertIn(f"({reason or 'no reason'}); it is tried again at most once per 24 hours, next after ", output)
@@ -464,13 +455,13 @@ class DecisionTest(unittest.TestCase):
                 self.assertEqual(code, 0, output)
                 self.assertEqual(changes(calls), ["enqueue"], output)
 
-    def test_the_latest_removal_decides_and_no_commit_date_is_involved(self):
+    def test_the_latest_removal_decides(self):
         for name, events, outcome in (
                 ("a fresh timeout after an old one", [(ago(40), "checks_timed_out"), (ago(1), "checks_timed_out")], []),
                 ("a fresh failure after an old person", [(ago(90), "manual"), (ago(1), "failed_checks")], []),
-                ("an old person after nothing newer", [(ago(40), "failed_checks"), (ago(30), "manual")], []),
-                ("a person, then a timeout a day ago", [(ago(90), "manual"), (ago(25), "checks_timed_out")], ["enqueue"]),
-                ("two old failures", [(ago(90), "failed_checks"), (ago(40), "failed_checks")], ["enqueue"])):
+                ("a fresh person after an old failure", [(ago(40), "failed_checks"), (ago(1), "manual")], []),
+                ("the latest listed first", [(ago(1), "failed_checks"), (ago(40), "failed_checks")], []),
+                ("two old removals", [(ago(90), "failed_checks"), (ago(40), "manual")], ["enqueue"])):
             with self.subTest(name):
                 code, output, calls = self.removed(*events)
                 self.assertEqual(code, 0, output)
@@ -489,39 +480,6 @@ class DecisionTest(unittest.TestCase):
         # And one 26 hours ago in +14:00 is old enough, though its text reads as 12 hours ago.
         code, output, calls = self.removed((ago(26, "+14:00"), "checks_timed_out"))
         self.assertEqual(changes(calls), ["enqueue"], output)
-
-    def removed_after(self, approved, *events):
-        """Run with the bot's approval of the current head at `approved` and these removals."""
-        nodes = [{"createdAt": created, "reason": reason} for created, reason in events]
-        reviews = {"nodes": [{"author": {"login": "github-actions"}, "commit": {"oid": HEAD}, "submittedAt": approved}]}
-        return run_script(scenario(pr=pull_request(
-            reviews=reviews, timelineItems={"filteredCount": len(nodes), "nodes": nodes})))
-
-    def test_an_approval_without_a_date_ignores_no_removal(self):
-        reviews = {"nodes": [{"author": {"login": "github-actions"}, "commit": {"oid": HEAD}}]}
-        code, output, calls = run_script(scenario(pr=pull_request(
-            reviews=reviews, timelineItems={"filteredCount": 1, "nodes": [{"createdAt": ago(5), "reason": "manual"}]})))
-        self.assertEqual(code, 0, output)
-        self.assertIn("removed by a person", output)
-        self.assertEqual(changes(calls), [], output)
-
-    def test_a_removal_of_an_older_head_is_ignored_and_one_of_this_head_holds(self):
-        # The bot approves every new head, so a removal before the approval of the current head
-        # belonged to an older one.
-        for name, approved, events, outcome in (
-                ("manual before the approval", ago(10), [(ago(20), "manual")], ["enqueue"]),
-                ("manual after the approval", ago(10), [(ago(5), "manual")], []),
-                ("timed out before the approval, no 24 hours wait", ago(2), [(ago(5), "checks_timed_out")], ["enqueue"]),
-                ("timed out after the approval", ago(10), [(ago(5), "checks_timed_out")], []),
-                ("an old manual and a new timeout", ago(10), [(ago(20), "manual"), (ago(5), "checks_timed_out")], []),
-                ("an old timeout and a new manual", ago(10), [(ago(20), "checks_timed_out"), (ago(5), "manual")], []),
-                # Written in +14:00 the approval reads as 12 hours from now; as an instant it is 2 hours
-                # ago, so the removal an hour ago is later and holds. A text comparison would ignore it.
-                ("approval written in another offset", ago(2, "+14:00"), [(ago(1), "manual")], [])):
-            with self.subTest(name):
-                code, output, calls = self.removed_after(approved, *events)
-                self.assertEqual(code, 0, output)
-                self.assertEqual(changes(calls), outcome, output)
 
     def test_a_removal_without_a_date_holds_the_pull_request(self):
         items = {"filteredCount": 1, "nodes": [{"reason": "checks_timed_out"}]}

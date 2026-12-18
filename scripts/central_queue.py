@@ -110,7 +110,7 @@ query($owner: String!, $repo: String!, $number: Int!) {
     author { login }
     labels(first: 100) { nodes { name } }
     autoMergeRequest { enabledAt }
-    reviews(states: APPROVED, last: 50) { nodes { author { login } commit { oid } submittedAt } }
+    reviews(states: APPROVED, last: 50) { nodes { author { login } commit { oid } } }
     latestReviews(first: 50) { nodes { state author { login } } }
     timelineItems(itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT], last: 20) {
       filteredCount nodes { ... on RemovedFromMergeQueueEvent { createdAt reason } } }
@@ -273,16 +273,14 @@ def utc(stamp: str) -> datetime.datetime:
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=datetime.timezone.utc)
 
 
-def removed_from_queue(pr: dict, approved_at: datetime.datetime | None = None,
-                       now: datetime.datetime | None = None) -> str | None:
+def removed_from_queue(pr: dict, now: datetime.datetime | None = None) -> str | None:
     """Why the merge queue's latest removal of this pull request holds it, if it does.
 
-    A pull request the queue removed is not enqueued again every run. One a person
-    removed stays out until a person enqueues it. For any other reason, failed checks
-    and a merge conflict included, it waits until 24 hours after the removal and is then
-    tried once more. The event carries no head, so a removal counts for the current head
-    only if it came after the bot's approval of that head (approved_at): the bot approves
-    every new head, so an earlier removal belonged to an older one and is ignored.
+    Any removal, whatever the reason and whoever caused it, holds the pull request until
+    24 hours after the latest one; then it is tried again. The event carries no head and
+    is compared with nothing else. Two limits follow: a person's manual removal is
+    overridden after 24 hours (remove it again or close the pull request to stop that),
+    and a new head that Renovate pushes after a removal waits up to 24 hours.
     """
     events = pr["timelineItems"]
     if not events["filteredCount"]:
@@ -290,16 +288,11 @@ def removed_from_queue(pr: dict, approved_at: datetime.datetime | None = None,
     dated = [(utc(e["createdAt"]), e) for e in events["nodes"] if e.get("createdAt")]
     if not dated:
         return f"the merge queue removed it {events['filteredCount']} time(s) before and the date is unknown"
-    dated = [pair for pair in dated if approved_at is None or pair[0] >= approved_at]
-    if not dated:
-        return None
     removed, latest = max(dated, key=lambda pair: pair[0])
-    reason = latest.get("reason") or "no reason"
-    if reason == "manual":
-        return f"removed by a person ({removed.strftime('%Y-%m-%dT%H:%M:%SZ')}); enqueue by hand"
     retry = removed + RETRY_AFTER
     if (now or datetime.datetime.now(datetime.timezone.utc)) < retry:
-        return (f"the merge queue removed it on {removed.strftime('%Y-%m-%dT%H:%M:%SZ')} ({reason}); "
+        return (f"the merge queue removed it on {removed.strftime('%Y-%m-%dT%H:%M:%SZ')} "
+                f"({latest.get('reason') or 'no reason'}); "
                 f"it is tried again at most once per 24 hours, next after {retry.strftime('%Y-%m-%dT%H:%M:%SZ')}")
     return None
 
@@ -342,8 +335,7 @@ def evaluate(programs: Programs, owner: str, repo: str, number: int, dry_run: bo
                  and (r["commit"] or {}).get("oid") == head]
     if not approvals:
         return "skip", f"no approval of {head[:7]} by {APPROVER}"
-    stamps = [utc(a["submittedAt"]) for a in approvals if a.get("submittedAt")]
-    removal = removed_from_queue(pr, max(stamps) if stamps else None)
+    removal = removed_from_queue(pr)
     if removal:
         return "skip", removal
 
