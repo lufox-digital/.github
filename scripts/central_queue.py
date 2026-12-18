@@ -63,12 +63,21 @@ STABILITY_STATUS = "renovate/stability-days"
 # GraphQL errors of enqueuePullRequest that describe the pull request: not mergeable,
 # conflicts, a review that is required or asks for changes, already queued, draft,
 # checks not passing. A message also matching FAULT is never one of them.
-REFUSAL = re.compile(r"not mergeable|merge conflict|conflicts? with|review required|required review|"
-                     r"changes requested|already (in|queued|added to) |in the merge queue|is a draft|"
-                     r"status checks? (are|is) (failing|pending|expected|required)|base branch policy",
-                     re.IGNORECASE)
-FAULT = re.compile(r"HTTP [45]\d\d|rate limit|abuse|not accessible|bad credentials|forbidden|unauthorized|"
-                   r"timed? ?out|could not resolve|connecting to|connection|ssl|tls", re.IGNORECASE)
+# The wordings are the ones GitHub was seen to use; test_central_queue.py names the source of each.
+REFUSAL = re.compile(
+    r"\bnot mergeable\b|\bmerge conflicts?\b|\bconflicts? with\b|\breview required\b|\brequired review\b|"
+    r"\bapproving reviews? (is|are) required\b|\bwaiting on (code owner review|required approvals?|\d+ reapprovals?)|"
+    r"\bstale because\b|\brule violations found\b|\brequired status check\b.*\bis expected\b|"
+    r"\bbase branch policy\b|\bchanges requested\b|\bis a draft\b|"
+    r"\balready (in the merge queue|queued|added to the (merge )?queue)\b|"
+    r"\bstatus checks? (are|is) (failing|pending|expected|required)\b",
+    re.IGNORECASE)
+FAULT = re.compile(r"HTTP [45]\d\d|\brate limit|\babuse\b|\bnot accessible\b|\bbad credentials\b|\bforbidden\b|"
+                   r"\bunauthorized\b|\btimed? ?out\b|\bcould not resolve\b|\bconnecting to\b|\bconnection\b|"
+                   r"\b(ssl|tls)\b", re.IGNORECASE)
+# Seen from enablePullRequestAutoMerge; the token lacks the workflows permission, which a
+# pull request that changes .github/workflows needs. A fault of the App, never a decision.
+WORKFLOWS = re.compile(r"refusing to allow an? (GitHub )?(App|OAuth App)\b|without .workflows. permission", re.IGNORECASE)
 CALL_TIMEOUT_SECONDS = 90
 READ_ATTEMPTS = 3
 RETRY_PAUSE_SECONDS = float(os.environ.get("CENTRAL_QUEUE_RETRY_PAUSE", "5"))
@@ -94,6 +103,9 @@ query($owner: String!, $repo: String!, $number: Int!) {
     autoMergeRequest { enabledAt }
     reviews(states: APPROVED, last: 50) { nodes { author { login } commit { oid } } }
     latestReviews(first: 50) { nodes { state author { login } } }
+    commits(last: 1) { nodes { commit { committedDate } } }
+    timelineItems(itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT], last: 20) {
+      filteredCount nodes { ... on RemovedFromMergeQueueEvent { createdAt reason } } }
   } }
 }
 """
@@ -132,6 +144,10 @@ def run(command: list[str], stdin: str | None = None) -> str:
         raise Unreadable(f"{command[0]}: {error}") from error
     if result.returncode != 0:
         message = f"{command[0]} exited {result.returncode}: {(result.stderr or result.stdout).strip()[:300]}"
+        if WORKFLOWS.search(message):
+            raise Unreadable("the App token lacks the workflows permission, which a pull request that "
+                             "changes .github/workflows needs; grant it to the installation and request it "
+                             "in the mint step: " + message)
         raise (Refused if REFUSAL.search(message) and not FAULT.search(message) else Unreadable)(message)
     return result.stdout
 
@@ -209,6 +225,30 @@ def stability_state(pages: list) -> str | None:
     return None
 
 
+def removed_from_queue(pr: dict) -> str | None:
+    """Why the merge queue's earlier removal of this pull request holds it, if it does.
+
+    A removal (failed or timed-out checks, a conflict) leaves the pull request open,
+    and enqueueing it again every run only repeats it. The event's beforeCommit is not
+    the pull request's head (measured on the open Renovate pull requests of the
+    organisation on 2026-12-18: never equal), so the head cannot be compared with it.
+    The head commit's date can: a head committed before the latest removal is the head
+    the queue gave up on, and a rebased or updated branch has a newer one.
+    """
+    events = pr["timelineItems"]
+    if not events["filteredCount"]:
+        return None
+    removed = max((e["createdAt"] for e in events["nodes"] if e.get("createdAt")), default=None)
+    commits = pr["commits"]["nodes"]
+    committed = commits[0]["commit"]["committedDate"] if commits and commits[0].get("commit") else None
+    if removed is None or committed is None:
+        return f"the merge queue removed it {events['filteredCount']} time(s) before and the head's age is unknown"
+    if removed >= committed:
+        reasons = ", ".join(sorted({e.get("reason") or "no reason" for e in events["nodes"]}))
+        return f"the merge queue removed it on {removed} ({reasons}), after the current head was committed on {committed}"
+    return None
+
+
 def evaluate(programs: Programs, owner: str, repo: str, number: int, dry_run: bool) -> tuple[str, str]:
     """Return (decision, reason). Decisions: enqueue, would enqueue, skip, error."""
     pr = read_with_retries(PR_QUERY, {"owner": owner, "repo": repo, "number": number})["data"]["repository"]["pullRequest"]
@@ -228,6 +268,10 @@ def evaluate(programs: Programs, owner: str, repo: str, number: int, dry_run: bo
     state = jq(programs.hold_select, {"labels": pr["labels"]["nodes"], "autoMergeRequest": pr["autoMergeRequest"]})
     if state["hold"]:
         return "skip", "hold label " + ", ".join(state["hold"])
+
+    removal = removed_from_queue(pr)
+    if removal:
+        return "skip", removal
 
     if pr["reviewDecision"] == "CHANGES_REQUESTED":
         return "skip", "changes requested"
@@ -280,6 +324,9 @@ def evaluate(programs: Programs, owner: str, repo: str, number: int, dry_run: bo
     except Unreadable as error:
         return "error", f"enqueue failed: {error}"
     after = read_with_retries(PR_QUERY, {"owner": owner, "repo": repo, "number": number})["data"]["repository"]["pullRequest"]
+    if after["state"] == "MERGED":
+        # A queue with nothing ahead can merge the pull request before this read.
+        return "enqueue", f"{head[:7]} approved, {green}, merged at once"
     if not after["isInMergeQueue"]:
         return "error", "the enqueue call succeeded but the pull request is not in the queue"
     return "enqueue", f"{head[:7]} approved, {green}"

@@ -24,6 +24,7 @@ FIXTURES = pathlib.Path(__file__).resolve().parent / "fixtures/auto-merge-deps"
 ORG = "lufox-digital"
 HEAD = "0123456789abcdef0123456789abcdef01234567"
 OLD_HEAD = "f" * 40
+HEAD_COMMITTED = "2026-12-10T10:00:00Z"
 
 GH_STUB = r"""#!/usr/bin/env python3
 import json, os, pathlib, sys
@@ -89,7 +90,10 @@ else:
     if (d / "disabled").exists() and not scenario.get("stays_armed"):
         pr["autoMergeRequest"] = None
     if (d / "queued").exists() and not scenario.get("not_queued_after_enqueue"):
-        pr["isInMergeQueue"] = True
+        if scenario.get("merged_after_enqueue"):
+            pr["state"] = "MERGED"
+        else:
+            pr["isInMergeQueue"] = True
     print(json.dumps({"data": {"repository": {"pullRequest": pr}}}))
 """
 
@@ -126,6 +130,8 @@ def pull_request(**kw):
           "isInMergeQueue": False, "isMergeQueueEnabled": True, "author": {"login": "renovate"},
           "labels": {"nodes": []}, "autoMergeRequest": None, "reviewDecision": None,
           "latestReviews": {"nodes": []},
+          "commits": {"nodes": [{"commit": {"committedDate": HEAD_COMMITTED}}]},
+          "timelineItems": {"filteredCount": 0, "nodes": []},
           "reviews": {"nodes": [{"author": {"login": "github-actions"}, "commit": {"oid": HEAD}}]}}
     pr.update(kw)
     return pr
@@ -320,10 +326,45 @@ class DecisionTest(unittest.TestCase):
         self.assertIn("the branch moved", output)
         self.assertNotIn("enqueue", kinds(calls))
 
+    # Each string is a wording GitHub was seen to use; the comment names where.
+    STATE_REFUSALS = (
+        # github/gh-stack#323 (event log of a refused merge)
+        "gh: Pull Request is not mergeable",
+        # RapierCraftStudios/ForgeDock#4158 (raw GraphQL error, mutation name appended)
+        "gh: GraphQL: Pull request is not mergeable: the base branch policy prohibits the merge (mergePullRequest)",
+        # cli/cli#9145 (what gh pr merge prints, also with Require conversation resolution on)
+        "gh: X Pull request #84 is not mergeable: the base branch policy prohibits the merge.",
+        # github/gh-stack#323
+        "gh: At least 1 approving review is required by reviewers with write access.",
+        "gh: At least 2 approving reviews are required by reviewers with write access.",
+        # github/gh-stack#323 and cli/cli#8971 (debug log of gh pr merge --admin)
+        "gh: Waiting on code owner review from org/team.",
+        "gh: Changes must be made through the merge queue Waiting on code owner review from xxxx/yyyy.",
+        # github/gh-stack#323
+        "gh: Waiting on required approvals from org/team.",
+        "gh: Waiting on 1 reapproval from someone other than the last pusher.",
+        "gh: Review from someone is stale because it was submitted before the merge base changed.",
+        # RapierCraftStudios/ForgeDock#4158 (a ruleset block; the check name is made up)
+        'gh: Repository rule violations found Required status check "build" is expected.',
+        # RapierCraftStudios/ForgeDock#4158 (the second half alone; the check name is made up)
+        'gh: Required status check "build" is expected.',
+        # github/gh-stack#323 (the line alone, as gh stack merge prints it)
+        "gh: merge failed: Repository rule violations found",
+        # The same sentence as cli/cli#9145 without its first half, so only the policy words match.
+        "gh: the base branch policy prohibits the merge (mergePullRequest)",
+        # No raw GitHub string for an enqueue of a queued pull request was found (searched
+        # 2026-12-18); these are the wordings the review of this change named, with and
+        # without a character after the last word.
+        "gh: Pull request is already queued.",
+        "gh: Pull request is already queued",
+        "gh: Pull request is already in the merge queue",
+        # Kept from the first version of this test, source not recorded.
+        "gh: Merge conflict between base and head",
+        "gh: Changes requested",
+    )
+
     def test_a_refusal_about_the_pull_requests_own_state_is_a_decision(self):
-        for message in ("gh: Pull request is not mergeable", "gh: Merge conflict between base and head",
-                        "gh: Review required by a code owner", "gh: Changes requested",
-                        "gh: Pull request is already in the merge queue"):
+        for message in self.STATE_REFUSALS:
             with self.subTest(message=message):
                 code, output, calls = run_script(scenario(enqueue_fail=message))
                 self.assertEqual(code, 0, output)
@@ -340,11 +381,62 @@ class DecisionTest(unittest.TestCase):
                         "gh: Pull request is not mergeable (HTTP 429)",
                         "gh: Pull request is not mergeable: API rate limit exceeded",
                         "gh: Pull request is not mergeable: abuse detection triggered",
-                        "gh: Resource not accessible by integration: pull request is not mergeable"):
+                        "gh: Resource not accessible by integration: pull request is not mergeable",
+                        # A word that merely contains a pattern word is no state refusal.
+                        "gh: Your queued request is unalready queuedness", "gh: unalready queued.",
+                        "gh: nothing is not mergeables here"):
             with self.subTest(message=message):
                 code, output, calls = run_script(scenario(enqueue_fail=message))
                 self.assertEqual(code, 1, output)
                 self.assertIn(f"::warning::{ORG}/example#1: error - enqueue failed", output)
+
+    def test_a_refusal_for_the_missing_workflows_permission_is_an_error_that_says_so(self):
+        # auto-merge-deps.yml quotes it (comment above its gh pr merge --auto): a pull request that
+        # changes .github/workflows is refused for a token without the workflows permission.
+        message = "gh: refusing to allow a GitHub App to create or update workflow ... without `workflows` permission"
+        code, output, calls = run_script(scenario(enqueue_fail=message))
+        self.assertEqual(code, 1, output)
+        self.assertIn("error - enqueue failed: the App token lacks the workflows permission", output)
+        self.assertEqual(changes(calls), ["enqueue"])
+
+    def test_a_pull_request_that_merged_at_once_is_a_success(self):
+        # A queue with nothing ahead can merge it before the read-back (state MERGED, not queued).
+        code, output, calls = run_script(scenario(merged_after_enqueue=True))
+        self.assertEqual(code, 0, output)
+        self.assertIn(f"{ORG}/example#1: enqueue - ", output)
+        self.assertIn("merged at once", output)
+
+    def test_a_pull_request_the_queue_removed_since_its_head_was_committed_is_left_alone(self):
+        # Measured on the open Renovate pull requests of the organisation on 2026-12-18: the event's
+        # beforeCommit is never the pull request's head, so the dates decide. lufox-digital/.github#659:
+        # head committed 2026-12-11T19:42:10Z, removed 2026-12-11T23:24:56Z (checks_timed_out).
+        removal = {"createdAt": "2026-12-11T23:24:56Z", "reason": "checks_timed_out"}
+        head = {"nodes": [{"commit": {"committedDate": "2026-12-11T19:42:10Z"}}]}
+        for name, items, commits in (
+                ("removed after the head", {"filteredCount": 1, "nodes": [removal]}, head),
+                ("removed in the second the head was committed",
+                 {"filteredCount": 1, "nodes": [{**removal, "createdAt": "2026-12-11T19:42:10Z"}]}, head),
+                ("one removal before and one after the head",
+                 {"filteredCount": 2, "nodes": [{**removal, "createdAt": "2026-12-01T00:00:00Z"}, removal]}, head),
+                ("more removals than the read returns, the latest after the head",
+                 {"filteredCount": 25, "nodes": [removal]}, head),
+                ("removed, head date unknown", {"filteredCount": 1, "nodes": [removal]}, {"nodes": []}),
+                ("removed, event without a date", {"filteredCount": 1, "nodes": [{"reason": "x"}]}, head)):
+            with self.subTest(name):
+                scn = scenario(pr=pull_request(timelineItems=items, commits=commits))
+                code, output, calls = run_script(scn)
+                self.assertEqual(code, 0, output)
+                self.assertIn(f"{ORG}/example#1: skip - the merge queue removed it", output)
+                self.assertEqual(changes(calls), [], output)
+
+    def test_a_pull_request_with_a_newer_head_than_its_removal_is_enqueued_again(self):
+        # lufox-digital/glpi-docker-compose-stack#61: removed 2026-11-28T04:20:10Z (checks_timed_out),
+        # head committed 2026-12-08T15:21:22Z, so a rebase gave it a head the queue has not seen.
+        items = {"filteredCount": 1, "nodes": [{"createdAt": "2026-11-28T04:20:10Z", "reason": "checks_timed_out"}]}
+        commits = {"nodes": [{"commit": {"committedDate": "2026-12-08T15:21:22Z"}}]}
+        code, output, calls = run_script(scenario(pr=pull_request(timelineItems=items, commits=commits)))
+        self.assertEqual(code, 0, output)
+        self.assertEqual(changes(calls), ["enqueue"], output)
 
     def test_an_enqueue_that_did_not_queue_the_pull_request_is_a_failure(self):
         code, output, _ = run_script(scenario(not_queued_after_enqueue=True))
@@ -466,7 +558,8 @@ class WorkflowTest(unittest.TestCase):
         # Only the two permissions the installation has: if this mint works, the refusal above was
         # about the read permissions and not about the key, the installation or GitHub.
         self.assertEqual(sorted(probe["with"]), ["client-id", "owner", "permission-contents",
-                                                  "permission-pull-requests", "private-key"])
+                                                  "permission-pull-requests", "permission-workflows", "private-key"])
+        self.assertEqual(probe["with"]["permission-workflows"], "write")
         report = steps["Report the missing App permissions"]
         self.assertEqual(report["if"], "steps.app-token.outcome != 'success' && steps.probe.outcome == 'success'")
         self.assertTrue(report["run"].startswith("echo \"::warning::"))
@@ -497,11 +590,14 @@ class WorkflowTest(unittest.TestCase):
         # may take up to a few calls of 90 seconds each, plus the setup steps.
         self.assertLess(budget + 4, timeout)
 
-    def test_the_token_is_the_apps_with_exactly_the_four_permissions_and_no_repository_list(self):
+    def test_the_token_is_the_apps_with_exactly_the_five_permissions_and_no_repository_list(self):
         step = '.jobs.enqueue.steps[] | select(.id == "app-token")'
         self.assertEqual(sorted(json.loads(workflow(step + " | .with | keys | to_json"))),
                          ["client-id", "owner", "permission-checks", "permission-contents",
-                          "permission-pull-requests", "permission-statuses", "private-key"])
+                          "permission-pull-requests", "permission-statuses", "permission-workflows", "private-key"])
+        # A pull request that changes .github/workflows is refused for a token without this one; the
+        # installation grants it and template-sync.yml requests it.
+        self.assertEqual(workflow(step + ' | .with."permission-workflows"'), "write")
         self.assertEqual(workflow(step + ' | .with."permission-contents"'), "write")
         self.assertEqual(workflow(step + ' | .with."permission-pull-requests"'), "write")
         self.assertEqual(workflow(step + ' | .with."permission-checks"'), "read")

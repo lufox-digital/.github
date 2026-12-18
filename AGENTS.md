@@ -112,13 +112,18 @@ a merge queue (`isMergeQueueEnabled`), re-checks the conditions of
 the decision per pull request. The check query and the programs that reduce it
 are read from `auto-merge-deps.yml`, not copied. A pull request without a
 `renovate/stability-days` status passes that one condition. It authenticates
-with the org App behind `PROJECT_APP_ID`, which needs Contents and Pull
-requests write and Checks and Statuses read on all repositories; the mint step
-asks for exactly these four. While the installation lacks one of them the job is
+with the org App behind `PROJECT_APP_ID`, which needs Contents, Pull
+requests and Workflows write (a pull request that changes `.github/workflows`
+is refused for a token without Workflows) and Checks and Statuses read on all
+repositories; the mint step asks for exactly these five. While the installation lacks one of them the job is
 inactive: a second mint without the two read permissions tells that refusal from
 a broken App, and the run prints one warning and ends green without reading
 anything; when that mint fails too, the job fails. Pull requests with a review
-that asks for changes are skipped. Tests: `scripts/test_central_queue.py`.
+that asks for changes are skipped, and so is one the merge queue removed after
+its current head was committed (the removal event's `beforeCommit` is not the
+head, so the dates are compared). Only a refusal about the pull request's own
+state is a skip at the enqueue; anything else, the missing Workflows permission
+included, fails the run. Tests: `scripts/test_central_queue.py`.
 
 ## Release version check
 

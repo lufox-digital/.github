@@ -14,10 +14,11 @@
 # PROJECT_APP_PRIVATE_KEY, the one auto-merge-deps.yml and template-sync.yml
 # use; an enqueue made with GITHUB_TOKEN starts no merge_group run (#450), and
 # GITHUB_TOKEN reaches this repository only. The token covers every repository
-# the installation can see and asks for exactly four permissions: contents and
-# pull-requests write (enqueue and clearing an armed request) and checks and
-# statuses read (the check list). A permission the installation lacks makes the
-# mint step fail, so the job stops before it reads or changes anything.
+# the installation can see and asks for exactly five permissions: contents and
+# pull-requests write (enqueue and clearing an armed request), workflows write
+# (a pull request that changes .github/workflows is refused for a token without
+# it) and checks and statuses read (the check list). While the installation
+# lacks the two read permissions the job is inactive: see the mint steps below.
 #
 # workflow_dispatch defaults to a dry run: it prints the decision for every
 # pull request and changes nothing.
@@ -86,6 +87,7 @@ jobs:
           owner: ${{ github.repository_owner }} # zizmor: ignore[github-app] -- the point of this job
           permission-contents: write
           permission-pull-requests: write
+          permission-workflows: write
           permission-checks: read
           permission-statuses: read
 
@@ -100,6 +102,7 @@ jobs:
           owner: ${{ github.repository_owner }} # zizmor: ignore[github-app] -- the point of this job
           permission-contents: write
           permission-pull-requests: write
+          permission-workflows: write
 
       - name: Report the missing App permissions
         if: steps.app-token.outcome != 'success' && steps.probe.outcome == 'success'
