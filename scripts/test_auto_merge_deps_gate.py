@@ -243,7 +243,7 @@ class LabelStepTest(unittest.TestCase):
 
     URL = "https://github.com/lufox-digital/example/pull/1"
 
-    def run_step(self, view=None, fail=False, disable_fails=False, url=None):
+    def run_step(self, view=None, fail=False, disable_fails=False, url=None, event="pull_request_target"):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = pathlib.Path(tmp)
             bin_dir = tmp / "bin"
@@ -251,6 +251,9 @@ class LabelStepTest(unittest.TestCase):
             gh = bin_dir / "gh"
             gh.write_text(GH_STUB)
             gh.chmod(0o755)
+            sleep = bin_dir / "sleep"
+            sleep.write_text("#!/bin/sh\n")
+            sleep.chmod(0o755)
             if fail:
                 (tmp / "view.fail").touch()
             if disable_fails:
@@ -259,7 +262,7 @@ class LabelStepTest(unittest.TestCase):
             output = tmp / "output"
             output.touch()
             env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "STUB_DIR": str(tmp),
-                   "GITHUB_OUTPUT": str(output),
+                   "GITHUB_OUTPUT": str(output), "EVENT_NAME": event,
                    "PR_URL": self.URL if url is None else url,
                    "HOLD_SELECT": expression(LABELS_STEP + " | .env.HOLD_SELECT")}
             script = expression(LABELS_STEP + " | .run")
@@ -308,6 +311,12 @@ class LabelStepTest(unittest.TestCase):
         result, output, calls = self.run_step(self.pr(), url="")
         self.assert_stopped(result, output)
         self.assertEqual(calls, [])
+
+    def test_a_wake_up_reads_the_labels_again_and_then_fails(self):
+        result, output, calls = self.run_step(self.pr(), fail=True, event="workflow_run")
+        self.assertEqual((result.returncode, output), (1, []), result.stdout + result.stderr)
+        self.assertIn("::error::Could not read the labels of the pull request after 5 attempts", result.stdout)
+        self.assertEqual(len(calls), 5, calls)
 
     def test_failed_read_stops(self):
         result, output, calls = self.run_step(self.pr(), fail=True)
@@ -377,6 +386,13 @@ class WakeupConditionTest(unittest.TestCase):
         ctx["github"]["event_name"] = "workflow_run"
         self.assertFalse(evaluate(JOB_IF, ctx))
 
+    def test_the_approval_carries_the_marker_that_a_wake_up_requires(self):
+        command = expression('.jobs.auto-merge.steps[] | select(.name == "Approve PR") | .run')
+        self.assertIn('--body "Approved by the auto-merge-deps workflow. $APPROVAL_MARKER"', command)
+        self.assertEqual(expression(".jobs.auto-merge.env.APPROVAL_MARKER"), "<!-- auto-merge-deps:approval -->")
+        self.assertIn("contains($marker)", expression(
+            '.jobs.auto-merge.steps[] | select(.name == "Enable auto-merge") | .env.WAKEUP_SELECT'))
+
     def test_the_wake_up_never_approves_and_the_event_run_still_does(self):
         approve_if = expression('.jobs.auto-merge.steps[] | select(.name == "Approve PR") | .if')
         self.assertFalse(evaluate(approve_if, wakeup_context()))
@@ -401,8 +417,40 @@ class WakeupConditionTest(unittest.TestCase):
     def test_each_wake_up_head_commit_has_one_group_and_other_events_a_group_each(self):
         concurrency = json.loads(expression(".jobs.auto-merge.concurrency | to_json"))
         self.assertEqual(concurrency["group"],
-                         "auto-merge-deps-" + "$" + "{{ github.event.workflow_run.head_sha || github.run_id }}")
+                         "auto-merge-deps-" + "$" + "{{ github.event.pull_request.head.sha || "
+                         "github.event.workflow_run.head_sha || github.run_id }}")
         self.assertIs(concurrency["cancel-in-progress"], False)
+
+
+class SelfTriggerTest(unittest.TestCase):
+    """This repository's own wake-up trigger, and what keeps it from starting itself."""
+
+    def test_the_self_trigger_names_renovate_branches_only(self):
+        trigger = json.loads(expression(".on.workflow_run | to_json"))
+        self.assertEqual(trigger, {"workflows": ["**"], "types": ["completed"], "branches": ["renovate/**"]})
+
+    def test_a_wake_up_run_does_not_match_its_own_trigger(self):
+        # A run started by workflow_run has the default branch as head_branch.
+        self.assertNotRegex("main", fnmatch_regex("renovate/**"))
+        self.assertTrue(re.fullmatch(fnmatch_regex("renovate/**"), "renovate/npm-x"))
+
+    def test_the_job_condition_does_not_accept_its_own_event(self):
+        for event in ("workflow_run", "pull_request_target"):
+            with self.subTest(event=event):
+                self.assertFalse(evaluate(JOB_IF, wakeup_context(event=event)))
+
+    def test_the_wake_up_needs_no_new_permission_input_or_secret(self):
+        self.assertEqual(json.loads(expression(".jobs.auto-merge.permissions | to_json")),
+                         {"contents": "write", "pull-requests": "write"})
+        self.assertEqual(sorted(json.loads(expression(".on.workflow_call.inputs | keys | to_json"))),
+                         ["checks-timeout-minutes", "merge-strategy", "safe-updates-only"])
+        self.assertEqual(sorted(json.loads(expression(".on.workflow_call.secrets | keys | to_json"))),
+                         ["merge-app-id", "merge-app-private-key"])
+
+
+def fnmatch_regex(pattern: str) -> str:
+    """The branch filter's glob: ** crosses a slash, * does not."""
+    return re.escape(pattern).replace(r"\*\*", ".*").replace(r"\*", "[^/]*")
 
 
 RESOLVE_STEP = '.jobs.auto-merge.steps[] | select(.name == "Resolve pull request")'
@@ -412,7 +460,9 @@ d="$STUB_DIR"
 echo "$*" >> "$d/calls"
 case "$*" in
   "api repos/"*"/pulls/"*)
+    n=$(cat "$d/pr.count" 2>/dev/null || echo 0); echo $((n + 1)) > "$d/pr.count"
     [ ! -e "$d/pr.fail" ] || { echo "HTTP 502" >&2; exit 1; }
+    if [ -e "$d/pr.failn" ] && [ "$n" -lt "$(cat "$d/pr.failn")" ]; then echo "HTTP 502" >&2; exit 1; fi
     cat "$d/pr.json" ;;
   *) echo "unexpected gh call: $*" >&2; exit 2 ;;
 esac
@@ -436,7 +486,7 @@ def open_pull_request(**kw):
 class ResolveStepTest(unittest.TestCase):
     """Run the shipped "Resolve pull request" script with a stubbed gh."""
 
-    def run_step(self, prs=None, pr=None, fail=False, head_sha=SHA, branch="renovate/x"):
+    def run_step(self, prs=None, pr=None, fail=False, head_sha=SHA, branch="renovate/x", fail_first=0):
         prs = [{"number": 7}] if prs is None else prs
         with tempfile.TemporaryDirectory() as tmp:
             tmp = pathlib.Path(tmp)
@@ -444,9 +494,14 @@ class ResolveStepTest(unittest.TestCase):
             gh = tmp / "bin" / "gh"
             gh.write_text(RESOLVE_STUB)
             gh.chmod(0o755)
+            sleep = tmp / "bin" / "sleep"
+            sleep.write_text("#!/bin/sh\n")
+            sleep.chmod(0o755)
             (tmp / "pr.json").write_text(json.dumps(pr or open_pull_request()))
             if fail:
                 (tmp / "pr.fail").touch()
+            if fail_first:
+                (tmp / "pr.failn").write_text(str(fail_first))
             output = tmp / "output"
             output.touch()
             env = {**os.environ, "PATH": f"{tmp / 'bin'}:{os.environ['PATH']}", "STUB_DIR": str(tmp),
@@ -457,6 +512,11 @@ class ResolveStepTest(unittest.TestCase):
             result = subprocess.run(["bash", "-c", expression(RESOLVE_STEP + " | .run")], env=env,
                                     capture_output=True, text=True)
             return result, output.read_text().splitlines()
+
+    def assert_failed(self, outcome, error):
+        result, output = outcome
+        self.assertEqual((result.returncode, output), (1, []), result.stdout + result.stderr)
+        self.assertIn(f"::error::Could not read {error} after 5 attempts", result.stdout)
 
     def assert_nothing(self, outcome, notice):
         result, output = outcome
@@ -473,8 +533,8 @@ class ResolveStepTest(unittest.TestCase):
         self.assert_nothing(self.run_step(prs=[]), "belongs to 0 pull requests")
         self.assert_nothing(self.run_step(prs=[{"number": 7}, {"number": 8}]), "belongs to 2 pull requests")
 
-    def test_an_unreadable_list_or_number_stops(self):
-        self.assert_nothing(self.run_step(prs="not a list"), "The event holds no pull request list")
+    def test_an_unreadable_list_fails_and_an_odd_number_stops(self):
+        self.assert_failed(self.run_step(prs="not a list"), "the pull request list of the event")
         self.assert_nothing(self.run_step(prs=[{"number": "7; id"}]), "not a number")
 
     def test_a_branch_that_moved_on_stops(self):
@@ -493,8 +553,14 @@ class ResolveStepTest(unittest.TestCase):
     def test_another_branch_name_stops(self):
         self.assert_nothing(self.run_step(branch="renovate/y"), "not an open Renovate")
 
-    def test_a_failed_read_stops(self):
-        self.assert_nothing(self.run_step(fail=True), "Could not read pull request #7")
+    def test_a_read_that_works_again_is_used(self):
+        result, output = self.run_step(fail_first=3)[:2]
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("number=7", "\n".join(output))
+
+    def test_a_failed_read_fails_the_job_after_the_attempts(self):
+        outcome = self.run_step(fail=True)
+        self.assert_failed(outcome, "pull request #7")
 
 
 class MergeTokenTest(unittest.TestCase):

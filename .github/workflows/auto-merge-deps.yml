@@ -7,6 +7,14 @@ on:
   # pull_request_target (required by the org Actions policy for this file) is
   # safe here.
   pull_request_target: # zizmor: ignore[dangerous-triggers]
+  # The wake-up for this repository's own Renovate pull requests (#639). The
+  # run it starts has the default branch as head_branch, which the branch
+  # filter does not match, so it cannot start itself; the job condition
+  # accepts only a completed run of a pull_request event on a Renovate branch.
+  workflow_run: # zizmor: ignore[dangerous-triggers]
+    workflows: ['**']
+    types: [completed]
+    branches: ['renovate/**']
   workflow_call:
     inputs:
       safe-updates-only:
@@ -74,10 +82,12 @@ on:
 # waits at most checks-timeout-minutes for the checks, so an update whose CI
 # takes longer ends "approved, not merged" (#639). A caller that also
 # subscribes to the completion of its CI workflows gets a second run when a
-# check run finishes; that run makes one pass and enqueues the pull request
-# once every check is green. The reusable cannot subscribe for the caller:
+# check run finishes; that run enqueues the pull request once every check
+# is green, and ends without waiting while a workflow check run is still
+# running, because that run's completion starts it again. The reusable cannot subscribe for the caller:
 # add this to the caller's on: block, naming every workflow that produces a
-# check of a Renovate pull request in that repository:
+# check of a Renovate pull request in that repository (a workflow that is
+# not named cannot start the job):
 #
 #   on:
 #     pull_request_target:
@@ -85,6 +95,14 @@ on:
 #       workflows: [CI]
 #       types: [completed]
 #       branches: ['renovate/**']
+#
+# GitHub documents glob patterns for workflows: (workflows: ['**'] would name
+# every workflow), but that is not measured here and the five templates do
+# not carry it. A caller that adds the block differs from its template, so
+# its .github/template.yaml needs, before the next template sync:
+#
+#   intentional-drift:
+#     - .github/workflows/auto-merge-deps.yml
 #
 # The wake-up run only enqueues a pull request that the run of the pull
 # request event approved for the same head commit, re-reads the labels, the
@@ -101,7 +119,10 @@ jobs:
     # have no arithmetic, so this cannot be derived from the input —
     # it is a fixed bound and `checks-timeout-minutes` above 25 has no
     # effect. The auto-merge path finishes in seconds either way.
-    timeout-minutes: 30
+    # A wake-up run may poll up to INERT_WAIT_MINUTES (30) for checks that
+    # cannot start another run, so it gets 15 minutes more. The cap on
+    # checks-timeout-minutes of the pull request event's run stays 25.
+    timeout-minutes: ${{ github.event_name == 'workflow_run' && 45 || 30 }}
     # The label check sits here as well as on the merge step, so a labelled
     # update is not approved either — an approved-but-unmerged pull request
     # looks cleared when nobody has looked at it. See the note on that step.
@@ -145,17 +166,22 @@ jobs:
         github.event.pull_request.head.repo.full_name == github.repository)) &&
       !contains(github.event.pull_request.labels.*.name, 'deps-no-automerge') &&
       !contains(github.event.pull_request.labels.*.name, 'deps-major'))
-    # Wake-up runs for one head commit run one at a time and none is
-    # cancelled while running; a run that is still waiting is replaced by a
-    # newer one, which reads everything again. Every other event gets a group
-    # of its own, as if there were none.
+    # The run of the pull request event and the wake-up runs for one head
+    # commit run one at a time, so a wake-up cannot enqueue while the event
+    # run still approves or polls. Nothing is cancelled while it runs; of the
+    # runs waiting behind it only the newest is kept, and every run reads
+    # everything again.
     concurrency:
-      group: auto-merge-deps-${{ github.event.workflow_run.head_sha || github.run_id }}
+      group: auto-merge-deps-${{ github.event.pull_request.head.sha || github.event.workflow_run.head_sha || github.run_id }}
       cancel-in-progress: false
     permissions:
       contents: write
       pull-requests: write
     env:
+      # Written into the body of the approval, and required in the body of the
+      # approval a wake-up run accepts: an approval of the same head commit by
+      # the same token that this workflow did not give does not count.
+      APPROVAL_MARKER: '<!-- auto-merge-deps:approval -->'
       # Secrets are not allowed in a step's if:, so their presence is
       # carried as an env flag.
       #
@@ -201,8 +227,12 @@ jobs:
         run: |
           set -euo pipefail
           stop() { echo "::notice::$1 - nothing done."; exit 0; }
+          # An unreadable answer is not "nothing to do": no later event would
+          # start this job again, so fail where it can be seen.
+          unreadable() { echo "::error::Could not read $1 after $READ_ATTEMPTS attempts - the pull request was not looked at and nothing will retry it; re-run this job."; exit 1; }
+          READ_ATTEMPTS=5
 
-          COUNT=$(printf '%s' "$RUN_PRS" | jq 'length' 2>/dev/null) || stop "The event holds no pull request list"
+          COUNT=$(printf '%s' "$RUN_PRS" | jq 'length' 2>/dev/null) || unreadable "the pull request list of the event"
           [ "$COUNT" = "1" ] || stop "The completed run belongs to $COUNT pull requests, not exactly one"
           NUMBER=$(printf '%s' "$RUN_PRS" | jq -r '.[0].number')
           case "$NUMBER" in
@@ -210,8 +240,14 @@ jobs:
             *) ;;
           esac
 
-          PR=$(gh api "repos/$REPO/pulls/$NUMBER" 2>/dev/null) || stop "Could not read pull request #$NUMBER"
-          FOUND=$(printf '%s' "$PR" | jq -c --arg sha "$RUN_HEAD_SHA" --arg ref "$RUN_HEAD_BRANCH"             --arg repo "$REPO" "$PR_SELECT" 2>/dev/null) || stop "Could not evaluate pull request #$NUMBER"
+          attempt=1
+          until PR=$(gh api "repos/$REPO/pulls/$NUMBER" 2>/dev/null); do
+            [ "$attempt" -lt "$READ_ATTEMPTS" ] || unreadable "pull request #$NUMBER"
+            attempt=$((attempt + 1))
+            sleep 10
+          done
+          FOUND=$(printf '%s' "$PR" | jq -c --arg sha "$RUN_HEAD_SHA" --arg ref "$RUN_HEAD_BRANCH" \
+            --arg repo "$REPO" "$PR_SELECT" 2>/dev/null) || unreadable "pull request #$NUMBER"
           [ -n "$FOUND" ] || stop "Pull request #$NUMBER is not an open Renovate pull request of this repository at the commit $RUN_HEAD_SHA"
 
           {
@@ -243,6 +279,7 @@ jobs:
       - name: Read hold labels
         id: labels
         env:
+          EVENT_NAME: ${{ github.event_name }}
           PR_URL: ${{ github.event.pull_request.html_url || steps.pr.outputs.url }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # Names the hold labels on the pull request and whether an
@@ -262,12 +299,27 @@ jobs:
             exit 0
           fi
 
-          if ! PR_JSON=$(gh pr view "$PR_URL" --json labels,autoMergeRequest 2>/dev/null) ||
-             ! STATE=$(printf '%s' "$PR_JSON" | jq -ce "$HOLD_SELECT" 2>/dev/null); then
-            echo "::warning::Could not read the labels of the pull request - not approved, not merged."
-            echo "proceed=false" >> "$GITHUB_OUTPUT"
-            exit 0
+          # A wake-up run reads again before it gives up and then fails: no
+          # later event starts it again.
+          ATTEMPTS=1
+          if [ "${EVENT_NAME:-}" = "workflow_run" ]; then
+            ATTEMPTS=5
           fi
+          attempt=1
+          until PR_JSON=$(gh pr view "$PR_URL" --json labels,autoMergeRequest 2>/dev/null) &&
+                STATE=$(printf '%s' "$PR_JSON" | jq -ce "$HOLD_SELECT" 2>/dev/null); do
+            if [ "$attempt" -ge "$ATTEMPTS" ]; then
+              if [ "$ATTEMPTS" -gt 1 ]; then
+                echo "::error::Could not read the labels of the pull request after $ATTEMPTS attempts - not enqueued and nothing will retry it; re-run this job."
+                exit 1
+              fi
+              echo "::warning::Could not read the labels of the pull request - not approved, not merged."
+              echo "proceed=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            attempt=$((attempt + 1))
+            sleep 10
+          done
 
           HOLD=$(printf '%s' "$STATE" | jq -r '.hold | join(", ")')
           if [ -n "$HOLD" ]; then
@@ -294,7 +346,7 @@ jobs:
         env:
           PR_URL: ${{ github.event.pull_request.html_url }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh pr review --approve "$PR_URL"
+        run: gh pr review --approve --body "Approved by the auto-merge-deps workflow. $APPROVAL_MARKER" "$PR_URL"
 
       - name: Dependabot metadata
         id: metadata
@@ -363,27 +415,27 @@ jobs:
           REPO: ${{ github.repository }}
           BASE_REF: ${{ github.event.pull_request.base.ref || steps.pr.outputs.base }}
           STRATEGY_OVERRIDE: ${{ inputs.merge-strategy }}
-          # A wake-up run makes one pass: a check that is still running is
-          # left to the run its completion starts. Two minutes only bound the
-          # retries of a failed read.
-          CHECKS_TIMEOUT_MINUTES: ${{ github.event_name == 'workflow_run' && 2 || inputs.checks-timeout-minutes || 15 }}
+          CHECKS_TIMEOUT_MINUTES: ${{ inputs.checks-timeout-minutes || 15 }}
           PR_NUMBER: ${{ github.event.pull_request.number || steps.pr.outputs.number }}
           EVENT_NAME: ${{ github.event_name }}
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
           # What a wake-up run re-reads before it enqueues: the state, the
-          # queue entry, the live head commit and the approvals with the
-          # commit each one was given for.
+          # queue entry, the live head commit, the hold labels and the
+          # approvals with the commit each one was given for and their body.
           WAKEUP_QUERY: >-
             query($owner: String!, $repo: String!, $number: Int!) {
             repository(owner: $owner, name: $repo) { pullRequest(number: $number) {
             state isInMergeQueue headRefOid
-            reviews(states: APPROVED, last: 50) { nodes { author { login } commit { oid } } } } } }
+            labels(first: 100) { nodes { name } }
+            reviews(states: APPROVED, last: 50) { nodes { author { login } body commit { oid } } } } } }
           WAKEUP_SELECT: >-
             .data.repository.pullRequest
             | {state: .state, queued: .isInMergeQueue, head: .headRefOid,
+               hold: [.labels.nodes[]? | .name | select(. == "deps-no-automerge" or . == "deps-major")],
                approved: ([.reviews.nodes[]?
                            | select(((.author.login // "") | rtrimstr("[bot]")) == "github-actions")
-                           | select(.commit.oid == $head)] | length > 0)}
+                           | select(.commit.oid == $head)
+                           | select((.body // "") | contains($marker))] | length > 0)}
           # Every check run and commit status on the head commit, each check
           # run with the workflow run that produced it. `gh pr checks` cannot
           # be used for this: it keeps one entry per name, chosen by start
@@ -446,11 +498,81 @@ jobs:
             | {seen: $seen, total: length,
                failed: [.[] | select(.state | IN("FAILURE", "ERROR", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED")) | .name],
                cancelled: [.[] | select(.state == "CANCELLED") | .name],
-               pending: [.[] | select(.state | IN("PENDING", "QUEUED", "IN_PROGRESS", "WAITING", "REQUESTED", "EXPECTED")) | .name]}
+               pending: [.[] | select(.state | IN("PENDING", "QUEUED", "IN_PROGRESS", "WAITING", "REQUESTED", "EXPECTED")) | .name],
+               pending_inert: [.[] | select(.state | IN("PENDING", "QUEUED", "IN_PROGRESS", "WAITING", "REQUESTED", "EXPECTED"))
+                               | select(.run == null) | .name]}
         run: |
           set -euo pipefail
 
-          REPO_JSON=$(gh api "repos/$REPO")
+          WAKEUP=false
+          if [ "$EVENT_NAME" = "workflow_run" ]; then
+            WAKEUP=true
+          fi
+
+          # A wake-up run (started by a completed check run) is the only thing
+          # that can enqueue a slow update, and nothing starts it again after
+          # it ends. So an answer it cannot read is read again a bounded
+          # number of times and then fails the job, where it is seen, instead
+          # of ending as if there were nothing to do.
+          READ_ATTEMPTS=5
+          # How long a wake-up run keeps polling when every check still
+          # pending is one that cannot start another run: commit statuses,
+          # checks of apps that are not Actions workflows.
+          INERT_WAIT_MINUTES=${WAKEUP_INERT_WAIT_MINUTES:-30}
+
+          # retry_read VAR WHAT COMMAND...: the output of COMMAND into VAR. Only
+          # a wake-up run repeats a failed read.
+          retry_read() {
+            local var=$1 out attempt=1
+            shift 2
+            while :; do
+              if out=$("$@" 2>/dev/null); then
+                printf -v "$var" '%s' "$out"
+                return 0
+              fi
+              if [ "$WAKEUP" != "true" ] || [ "$attempt" -ge "$READ_ATTEMPTS" ]; then
+                return 1
+              fi
+              attempt=$((attempt + 1))
+              sleep 10
+            done
+          }
+
+          wake_fail() {
+            echo "::error::Could not read $1 after $READ_ATTEMPTS attempts - the pull request was not enqueued and nothing will retry it; re-run this job."
+            exit 1
+          }
+
+          # An auto-merge request left on the PR swallows the merge: the
+          # command reports success and nothing happens, which is the failure
+          # this whole path exists to avoid. On a merge-queue repo the stale
+          # request is exactly what an earlier run of this workflow armed.
+          # The native branch clears one before re-arming; the gating path
+          # clears one before it merges; a wake-up run clears one only right
+          # before it enqueues, never earlier.
+          clear_armed_request() {
+            if gh pr view "$PR_URL" --json autoMergeRequest \
+                 --jq '.autoMergeRequest != null' 2>/dev/null | grep -q true; then
+              echo "::notice::Clearing a pre-existing auto-merge request before merging directly."
+              gh pr merge --disable-auto "$PR_URL" || true
+
+              # Confirm it is actually gone: a failed disable leaves a request
+              # that makes the merge report success while nothing happens.
+              # Report and stop rather than merge into that state; the PR stays
+              # approved and open.
+              if gh pr view "$PR_URL" --json autoMergeRequest \
+                   --jq '.autoMergeRequest != null' 2>/dev/null | grep -q true; then
+                echo "::notice::Auto-merge request could not be cleared - approved, not merged."
+                exit 0
+              fi
+            fi
+          }
+
+          if [ "$WAKEUP" = "true" ]; then
+            retry_read REPO_JSON "the repository settings" gh api "repos/$REPO" || wake_fail "the repository settings"
+          else
+            REPO_JSON=$(gh api "repos/$REPO")
+          fi
 
           if [[ -n "$STRATEGY_OVERRIDE" ]]; then
             STRATEGY="--$STRATEGY_OVERRIDE"
@@ -501,24 +623,22 @@ jobs:
           # fail-safe the protection lookup below already applies.
           MERGE_QUEUE=false
           MERGE_QUEUE_KNOWN=false
-          if QRULES=$(gh api "repos/$REPO/rules/branches/$BASE_REF" 2>/dev/null); then
+          if retry_read QRULES "the branch rules" gh api "repos/$REPO/rules/branches/$BASE_REF"; then
             MERGE_QUEUE_KNOWN=true
             if printf '%s' "$QRULES" | jq -e 'any(.[]?; .type == "merge_queue")' >/dev/null 2>&1; then
               MERGE_QUEUE=true
               echo "Base branch '$BASE_REF' has a merge queue - enqueueing directly instead of arming native auto-merge."
             fi
+          elif [ "$WAKEUP" = "true" ]; then
+            wake_fail "the branch rules of '$BASE_REF'"
           else
             echo "::notice::Could not read branch rules for '$BASE_REF' - cannot rule out a merge queue, gating here instead."
           fi
 
-          WAKEUP=false
-          if [ "$EVENT_NAME" = "workflow_run" ]; then
-            WAKEUP=true
-          fi
           if [ "$WAKEUP" = "true" ] && [ "$MERGE_QUEUE" != "true" ]; then
             # Without a queue GitHub or the pull request event's own run
             # does the merging; a wake-up run has nothing to add.
-            echo "::notice::Started by a completed check run, but '$BASE_REF' has no merge queue that could be read - nothing to enqueue here."
+            echo "::notice::Started by a completed check run, but '$BASE_REF' has no merge queue - nothing to enqueue here."
             exit 0
           fi
 
@@ -605,50 +725,35 @@ jobs:
               echo "No required status checks on '$BASE_REF' (allow_auto_merge=$ALLOW_AUTO_MERGE) - gating on the checks here."
             fi
 
-            # An auto-merge request left on the PR swallows the merge below:
-            # the command reports success and nothing happens, which is the
-            # failure this whole path exists to avoid. The native branch above
-            # clears one before re-arming; this path has to clear one too,
-            # because on a merge-queue repo the stale request is exactly what a
-            # previous run of this workflow armed. Without this, the fix does
-            # nothing for the PRs that are already stuck.
-            if gh pr view "$PR_URL" --json autoMergeRequest \
-                 --jq '.autoMergeRequest != null' 2>/dev/null | grep -q true; then
-              echo "::notice::Clearing a pre-existing auto-merge request before merging directly."
-              gh pr merge --disable-auto "$PR_URL" || true
-
-              # Confirm it is actually gone. `--disable-auto` can fail, and a
-              # surviving request makes the merge below report success while
-              # nothing happens - the exact silent stall this path exists to
-              # end. Report and stop rather than merge into that state: the PR
-              # stays approved and open, which is what the two notices further
-              # down already treat as an acceptable outcome.
-              if gh pr view "$PR_URL" --json autoMergeRequest \
-                   --jq '.autoMergeRequest != null' 2>/dev/null | grep -q true; then
-                echo "::notice::Auto-merge request could not be cleared - approved, not merged."
-                exit 0
-              fi
+            if [ "$WAKEUP" != "true" ]; then
+              clear_armed_request
             fi
           fi
 
           # A run started by a completed check run (a wake-up) enqueues only a
-          # pull request that is still open, not queued, still at the commit
-          # whose checks completed, and approved for that commit by the job's
-          # own token, which is what the run of the pull request event does.
-          # A native auto-merge request is never armed on this path.
-          MATCH_HEAD=()
-          if [ "$WAKEUP" = "true" ]; then
-            if ! WAKE_PAGE=$(gh api graphql -f owner="${REPO%%/*}" -f repo="${REPO#*/}"                    -F number="$PR_NUMBER" -f query="$WAKEUP_QUERY" 2>/dev/null) ||
-               ! WAKE=$(jq -c --arg head "$HEAD_SHA" "$WAKEUP_SELECT" <<<"$WAKE_PAGE" 2>/dev/null); then
-              echo "::notice::Could not read the pull request - not enqueued."
-              exit 0
-            fi
+          # pull request that is still open, not queued, without a hold label,
+          # still at the commit whose checks completed, and approved for that
+          # commit by this workflow (the marker in the approval body). It is
+          # checked before anything is changed and again right before the
+          # enqueue, so a request is cleared only for a pull request that is
+          # about to be enqueued. A native auto-merge request is never armed
+          # on this path.
+          wake_check() {
+            local page
+            retry_read page "the pull request" gh api graphql -f owner="${REPO%%/*}" -f repo="${REPO#*/}" \
+              -F number="$PR_NUMBER" -f query="$WAKEUP_QUERY" || wake_fail "the pull request"
+            WAKE=$(jq -c --arg head "$HEAD_SHA" --arg marker "$APPROVAL_MARKER" "$WAKEUP_SELECT" <<<"$page" 2>/dev/null) ||
+              wake_fail "the pull request"
             if [ "$(jq -r '.state' <<<"$WAKE")" != "OPEN" ]; then
               echo "::notice::The pull request is no longer open - nothing to enqueue."
               exit 0
             fi
             if [ "$(jq -r '.queued' <<<"$WAKE")" = "true" ]; then
               echo "::notice::The pull request is already in the merge queue."
+              exit 0
+            fi
+            if [ "$(jq -r '.hold | length' <<<"$WAKE")" != "0" ]; then
+              echo "::notice::Labelled $(jq -r '.hold | join(", ")' <<<"$WAKE") - not enqueued."
               exit 0
             fi
             if [ "$(jq -r '.head' <<<"$WAKE")" != "$HEAD_SHA" ]; then
@@ -659,11 +764,17 @@ jobs:
               echo "::notice::No approval of commit $HEAD_SHA by this workflow - not enqueued."
               exit 0
             fi
+          }
+
+          MATCH_HEAD=()
+          if [ "$WAKEUP" = "true" ]; then
+            wake_check
             MATCH_HEAD=(--match-head-commit "$HEAD_SHA")
           fi
 
-          # A wake-up run stops where a polling run would sleep: whatever it
-          # is waiting for completes later and starts it again.
+          # A wake-up run stops where a polling run would sleep, when what it
+          # waits for is a workflow check run: that completes later and
+          # starts it again.
           hold() {
             if [ "$WAKEUP" = "true" ]; then
               echo "::notice::$1 - not enqueued by this run; the next completed check run starts the job again."
@@ -673,9 +784,12 @@ jobs:
             sleep 15
           }
 
+          READ_FAILURES=0
+          INERT_DEADLINE=""
+
           DEADLINE=$(( $(date +%s) + ${CHECKS_TIMEOUT_MINUTES:-15} * 60 ))
           while :; do
-            if [ "$(date +%s)" -ge "$DEADLINE" ]; then
+            if [ "$WAKEUP" != "true" ] && [ "$(date +%s)" -ge "$DEADLINE" ]; then
               echo "::notice::Checks did not all pass within ${CHECKS_TIMEOUT_MINUTES} minutes — approved, not merged."
               exit 0
             fi
@@ -701,10 +815,15 @@ jobs:
             if ! PAGES=$(gh api graphql --paginate --slurp -f owner="${REPO%%/*}" -f repo="${REPO#*/}" \
                    -F number="$PR_NUMBER" -f query="$CHECKS_QUERY" 2>/dev/null) ||
                ! SUMMARY=$(printf '%s' "$PAGES" | jq -c "$CHECKS_SELECT" 2>/dev/null); then
+              READ_FAILURES=$((READ_FAILURES + 1))
+              if [ "$WAKEUP" = "true" ] && [ "$READ_FAILURES" -ge "$READ_ATTEMPTS" ]; then
+                wake_fail "the check list"
+              fi
               echo "Could not read the check list — retrying."
               sleep 15
               continue
             fi
+            READ_FAILURES=0
 
             SEEN=$(printf '%s' "$SUMMARY" | jq '.seen')
             FAILED=$(printf '%s' "$SUMMARY" | jq '.failed | length')
@@ -736,8 +855,31 @@ jobs:
               break
             fi
 
+            # What is pending decides whether a later event will come. A workflow
+            # check run completes into a wake-up run; a commit status or a
+            # check of another app does not, so a wake-up run polls for those
+            # for a bounded time and then says which ones it gave up on.
+            INERT=$(printf '%s' "$SUMMARY" | jq '.pending_inert | length')
+            if [ "$WAKEUP" = "true" ] && [ "$INERT" = "$PENDING" ]; then
+              INERT_NAMES=$(printf '%s' "$SUMMARY" | jq -r '.pending_inert | join(", ")')
+              if [ -z "$INERT_DEADLINE" ]; then
+                INERT_DEADLINE=$(( $(date +%s) + INERT_WAIT_MINUTES * 60 ))
+              fi
+              if [ "$(date +%s)" -ge "$INERT_DEADLINE" ]; then
+                echo "::warning::Still pending after ${INERT_WAIT_MINUTES} minutes, and nothing will start this job again for them: ${INERT_NAMES} - not enqueued."
+                exit 0
+              fi
+              echo "Waiting for ${PENDING} check(s) that cannot start another run: ${INERT_NAMES}"
+              sleep 15
+              continue
+            fi
             hold "Waiting for ${PENDING} check(s)..."
           done
+
+          if [ "$WAKEUP" = "true" ]; then
+            wake_check
+            clear_armed_request
+          fi
 
           # A refused merge leaves the PR approved and open, which is the
           # same outcome as the two notices above - so report it the same
