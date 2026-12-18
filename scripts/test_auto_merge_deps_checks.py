@@ -511,6 +511,34 @@ class WakeupTest(unittest.TestCase):
         self.assertIn("renovate/stability-days - not enqueued", output)
         self.assertGreater(polls, 10)
 
+    def test_a_pending_check_of_a_run_that_cannot_wake_the_job_is_waited_for(self):
+        # CodeQL default setup runs as event "dynamic", others as push or
+        # pull_request_target: their completion never starts this job.
+        for event in ("dynamic", "push", "pull_request_target", "merge_group", "schedule"):
+            with self.subTest(event=event):
+                states = copy.deepcopy(issue_561_states()[1])
+                pending = [n for n in nodes(states) if n.get("status") in ("QUEUED", "IN_PROGRESS")]
+                self.assertTrue(pending)
+                # Every run of the state, so the cancelled old run still pairs with its replacement.
+                for node in nodes(states):
+                    if (node.get("checkSuite") or {}).get("workflowRun"):
+                        node["checkSuite"]["workflowRun"]["event"] = event
+                code, output, merges, polls = self.wake([states])
+                self.assertEqual((code, merges), (0, []), output)
+                self.assertIn("::warning::Still pending after 1 minutes", output)
+                self.assertGreater(polls, 10)
+
+    def test_a_pending_pull_request_run_beside_one_that_cannot_wake_the_job_ends_the_run(self):
+        states = copy.deepcopy(issue_561_states()[1])
+        pending = [n for n in nodes(states) if n.get("status") in ("QUEUED", "IN_PROGRESS")]
+        self.assertGreater(len(pending), 1)
+        for node in nodes(states):
+            if (node.get("checkSuite") or {}).get("workflowRun") and node is not pending[1] and node["status"] != "COMPLETED":
+                node["checkSuite"]["workflowRun"]["event"] = "dynamic"
+        result = self.wake([states])
+        self.assert_not_enqueued(result, "not enqueued by this run")
+        self.assertEqual(result[3], 1)
+
     def test_a_pending_status_that_turns_green_is_enqueued(self):
         code, output, merges, polls = self.wake([load("t3x-nr-llm-1197"), load("t3x-nr-llm-1197"),
                                                  load("t3x-nr-vault-478")])

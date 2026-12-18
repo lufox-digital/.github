@@ -7,12 +7,14 @@ on:
   # pull_request_target (required by the org Actions policy for this file) is
   # safe here.
   pull_request_target: # zizmor: ignore[dangerous-triggers]
-  # The wake-up for this repository's own Renovate pull requests (#639). The
-  # run it starts has the default branch as head_branch, which the branch
-  # filter does not match, so it cannot start itself; the job condition
-  # accepts only a completed run of a pull_request event on a Renovate branch.
+  # The wake-up for this repository's own Renovate pull requests (#639). It
+  # names the workflows of this repository that run on pull_request (a glob
+  # for workflows: is documented but not measured here). The run it starts
+  # has the default branch as head_branch, which the branch filter does not
+  # match, so it cannot start itself; the job condition accepts only a
+  # completed run of a pull_request event on a Renovate branch.
   workflow_run: # zizmor: ignore[dangerous-triggers]
-    workflows: ['**']
+    workflows: [CI, Template transition fixtures]
     types: [completed]
     branches: ['renovate/**']
   workflow_call:
@@ -83,8 +85,9 @@ on:
 # takes longer ends "approved, not merged" (#639). A caller that also
 # subscribes to the completion of its CI workflows gets a second run when a
 # check run finishes; that run enqueues the pull request once every check
-# is green, and ends without waiting while a workflow check run is still
-# running, because that run's completion starts it again. The reusable cannot subscribe for the caller:
+# is green. It ends without waiting while a check run of a pull_request
+# workflow run is still running, because that run's completion starts it
+# again; any other pending check is polled for, for up to 30 minutes. The reusable cannot subscribe for the caller:
 # add this to the caller's on: block, naming every workflow that produces a
 # check of a Renovate pull request in that repository (a workflow that is
 # not named cannot start the job):
@@ -97,8 +100,8 @@ on:
 #       branches: ['renovate/**']
 #
 # GitHub documents glob patterns for workflows: (workflows: ['**'] would name
-# every workflow), but that is not measured here and the five templates do
-# not carry it. A caller that adds the block differs from its template, so
+# every workflow), but that is not measured here, so no caller and no
+# template relies on it; each names its workflows. A caller that adds the block differs from its template, so
 # its .github/template.yaml needs, before the next template sync:
 #
 #   intentional-drift:
@@ -150,7 +153,9 @@ jobs:
     # merged: the sync job merges it after reading its labels and head again.
     if: >- # zizmor: ignore[bot-conditions] -- in addition to the author check
       (github.event_name == 'workflow_run' &&
-       github.event.workflow_run.conclusion == 'success' &&
+       (github.event.workflow_run.conclusion == 'success' ||
+        github.event.workflow_run.conclusion == 'skipped' ||
+        github.event.workflow_run.conclusion == 'neutral') &&
        github.event.workflow_run.event == 'pull_request' &&
        github.event.workflow_run.actor.login == 'renovate[bot]' &&
        startsWith(github.event.workflow_run.head_branch, 'renovate/') &&
@@ -500,7 +505,7 @@ jobs:
                cancelled: [.[] | select(.state == "CANCELLED") | .name],
                pending: [.[] | select(.state | IN("PENDING", "QUEUED", "IN_PROGRESS", "WAITING", "REQUESTED", "EXPECTED")) | .name],
                pending_inert: [.[] | select(.state | IN("PENDING", "QUEUED", "IN_PROGRESS", "WAITING", "REQUESTED", "EXPECTED"))
-                               | select(.run == null) | .name]}
+                               | select(.run == null or .event != "pull_request") | .name]}
         run: |
           set -euo pipefail
 
@@ -773,8 +778,11 @@ jobs:
           fi
 
           # A wake-up run stops where a polling run would sleep, when what it
-          # waits for is a workflow check run: that completes later and
-          # starts it again.
+          # waits for is the check run of a workflow run of the pull_request
+          # event: its completion starts the job again if the caller lists
+          # that workflow. Every other pending check (a status, another app,
+          # a run of the push, pull_request_target or dynamic event such as
+          # CodeQL default setup) starts nothing and is polled for below.
           hold() {
             if [ "$WAKEUP" = "true" ]; then
               echo "::notice::$1 - not enqueued by this run; the next completed check run starts the job again."
@@ -855,10 +863,11 @@ jobs:
               break
             fi
 
-            # What is pending decides whether a later event will come. A workflow
-            # check run completes into a wake-up run; a commit status or a
-            # check of another app does not, so a wake-up run polls for those
-            # for a bounded time and then says which ones it gave up on.
+            # What is pending decides whether a later event will come. The check
+            # run of a pull_request workflow run completes into a wake-up run
+            # (the job condition accepts only that event); any other pending
+            # check does not, so a wake-up run polls for those for a bounded
+            # time and then says which ones it gave up on.
             INERT=$(printf '%s' "$SUMMARY" | jq '.pending_inert | length')
             if [ "$WAKEUP" = "true" ] && [ "$INERT" = "$PENDING" ]; then
               INERT_NAMES=$(printf '%s' "$SUMMARY" | jq -r '.pending_inert | join(", ")')

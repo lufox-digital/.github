@@ -354,9 +354,16 @@ class WakeupConditionTest(unittest.TestCase):
         self.assertTrue(self.starts())
 
     def test_a_run_that_did_not_succeed_does_not(self):
-        for conclusion in ("failure", "cancelled", "skipped", "timed_out", None):
+        for conclusion in ("failure", "cancelled", "timed_out", "action_required", "stale", None):
             with self.subTest(conclusion=conclusion):
                 self.assertFalse(self.starts(conclusion=conclusion))
+
+    def test_a_skipped_or_neutral_run_starts_it_because_the_job_reads_everything_again(self):
+        # The last workflow of an update can end skipped or neutral; nothing
+        # else would start the job. It enqueues only after the same checks.
+        for conclusion in ("skipped", "neutral"):
+            with self.subTest(conclusion=conclusion):
+                self.assertTrue(self.starts(conclusion=conclusion))
 
     def test_only_a_run_of_a_pull_request_event_does(self):
         for event in ("push", "merge_group", "pull_request_target", "schedule", "workflow_dispatch"):
@@ -427,7 +434,24 @@ class SelfTriggerTest(unittest.TestCase):
 
     def test_the_self_trigger_names_renovate_branches_only(self):
         trigger = json.loads(expression(".on.workflow_run | to_json"))
-        self.assertEqual(trigger, {"workflows": ["**"], "types": ["completed"], "branches": ["renovate/**"]})
+        self.assertEqual(trigger["types"], ["completed"])
+        self.assertEqual(trigger["branches"], ["renovate/**"])
+
+    def test_the_self_trigger_names_every_workflow_of_this_repository_that_runs_on_pull_request(self):
+        # The glob ['**'] is documented but not measured; the names are read from
+        # .github/workflows, so a new pull_request workflow fails here until listed.
+        import yaml
+        workflows = pathlib.Path(__file__).resolve().parent.parent / ".github" / "workflows"
+        expected = set()
+        for path in workflows.glob("*.yml"):
+            document = yaml.safe_load(path.read_text(encoding="utf-8"))
+            triggers = document.get(True, document.get("on")) or {}
+            if "pull_request" in (triggers if isinstance(triggers, (dict, list)) else [triggers]):
+                expected.add(document["name"])
+        self.assertTrue(expected)
+        trigger = json.loads(expression(".on.workflow_run | to_json"))
+        self.assertEqual(sorted(trigger["workflows"]), sorted(expected))
+        self.assertNotIn("**", trigger["workflows"])
 
     def test_a_wake_up_run_does_not_match_its_own_trigger(self):
         # A run started by workflow_run has the default branch as head_branch.
