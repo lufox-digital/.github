@@ -99,6 +99,24 @@ workflow in the repository is failing. `scripts/scheduled-failing.py
 --dry-run` prints the planned actions without writing. `GITHUB_TOKEN` reads
 public repositories only.
 
+## Central merge queue
+
+`auto-merge-deps.yml` approves a Renovate update and waits at most 15 minutes
+for its checks, so on a merge-queue branch with a slow CI the run ends
+"approved, not merged" (#639). `.github/workflows/central-merge-queue.yml` runs
+every 30 minutes (minute 7 and 37) and on `workflow_dispatch` (the `dry-run`
+input defaults to true). It runs `scripts/central_queue.py`, which searches the
+organisation for open Renovate pull requests, keeps those whose base branch has
+a merge queue (`isMergeQueueEnabled`), re-checks the conditions of
+`auto-merge-deps.yml` and enqueues the ones that pass; it prints one line with
+the decision per pull request. The check query and the programs that reduce it
+are read from `auto-merge-deps.yml`, not copied. A pull request without a
+`renovate/stability-days` status passes that one condition. It authenticates
+with the org App behind `PROJECT_APP_ID`, which needs Contents and Pull
+requests write and Checks and Statuses read on all repositories; the mint step
+asks for exactly these four, so a missing grant stops the job before it reads
+anything. Tests: `scripts/test_central_queue.py`.
+
 ## Release version check
 
 `.github/workflows/release-version.yml` checks a release pull request: one whose

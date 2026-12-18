@@ -1,0 +1,95 @@
+# Enqueues approved, green Renovate pull requests on merge-queue branches,
+# organisation-wide, every 30 minutes (#639).
+#
+# auto-merge-deps.yml approves a Renovate update and waits at most
+# checks-timeout-minutes (15) for its checks. On a repository whose CI takes
+# hours the run ends "approved, not merged" and nothing starts the pull request
+# again. This job closes that gap from one place instead of one trigger per
+# caller: it lists the open Renovate pull requests of the organisation whose
+# base branch has a merge queue, re-checks every condition auto-merge-deps.yml
+# checks (the script reads its check programs from that file) and enqueues the
+# ones that pass. See scripts/central_queue.py for the list of conditions.
+#
+# Authentication: the org GitHub App behind the org secrets PROJECT_APP_ID and
+# PROJECT_APP_PRIVATE_KEY, the one auto-merge-deps.yml and template-sync.yml
+# use; an enqueue made with GITHUB_TOKEN starts no merge_group run (#450), and
+# GITHUB_TOKEN reaches this repository only. The token covers every repository
+# the installation can see and asks for exactly four permissions: contents and
+# pull-requests write (enqueue and clearing an armed request) and checks and
+# statuses read (the check list). A permission the installation lacks makes the
+# mint step fail, so the job stops before it reads or changes anything.
+#
+# workflow_dispatch defaults to a dry run: it prints the decision for every
+# pull request and changes nothing.
+
+name: Central merge queue
+
+on:
+  schedule:
+    # Every 30 minutes, off the top of the hour where the scheduler is busiest.
+    - cron: "7,37 * * * *"
+  workflow_dispatch:
+    inputs:
+      dry-run:
+        description: "Print the decision for every pull request and enqueue nothing."
+        required: false
+        type: boolean
+        default: true
+
+permissions: {}
+
+jobs:
+  enqueue:
+    name: Enqueue Renovate pull requests
+    # The scheduled runs of a fork would fail on the missing org secrets.
+    if: github.repository == 'lufox-digital/.github'
+    runs-on: ubuntu-latest
+    # The script stops starting new pull requests after 15 minutes
+    # (CENTRAL_QUEUE_MAX_MINUTES) and every call times out after 90 seconds.
+    timeout-minutes: 20
+    # Two runs never overlap: a run that is still going when the next one is
+    # due makes that one wait, and only the newest waiting run is kept.
+    concurrency:
+      group: central-merge-queue
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    env:
+      DRY_RUN: ${{ inputs.dry-run && 'true' || 'false' }}
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Mint organisation token
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.PROJECT_APP_ID }}
+          private-key: ${{ secrets.PROJECT_APP_PRIVATE_KEY }}
+          # Organisation-wide on purpose: the job lists pull requests of every
+          # repository, so a token scoped to some of them would hide the rest.
+          owner: ${{ github.repository_owner }} # zizmor: ignore[github-app] -- the point of this job
+          permission-contents: write
+          permission-pull-requests: write
+          permission-checks: read
+          permission-statuses: read
+
+      - name: Decide and enqueue
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          CENTRAL_QUEUE_ORG: ${{ github.repository_owner }}
+          CENTRAL_QUEUE_MAX_MINUTES: '15'
+        run: |
+          set -euo pipefail
+          args=()
+          if [ "$DRY_RUN" = "true" ]; then
+            args+=(--dry-run)
+          fi
+          python3 scripts/central_queue.py "${args[@]}"

@@ -41,6 +41,8 @@ jobs:
         run: python3 -m unittest discover -s scripts -p 'test_auto_merge_deps_checks.py' -v
       - name: Check which pull requests auto-merge-deps.yml approves and merges
         run: python3 -m unittest discover -s scripts -p 'test_auto_merge_deps_gate.py' -v
+      - name: Check which pull requests the central merge queue job enqueues
+        run: python3 -m unittest discover -s scripts -p 'test_central_queue.py' -v
       - name: Check which scheduled workflows scheduled-failing reports
         run: python3 -m unittest discover -s scripts -p 'test_scheduled_failing.py' -v
       - name: Check the API commit and pull request of the template sync

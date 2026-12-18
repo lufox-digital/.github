@@ -1,0 +1,461 @@
+"""Run scripts/central_queue.py and central-merge-queue.yml against recorded check lists.
+
+The script runs for real, with gh replaced by a stub that answers the search,
+the pull request read, the check list and the two mutations from a scenario
+file. yq and jq are the real ones: the check programs are read from
+auto-merge-deps.yml, so the check lists recorded for scripts/
+test_auto_merge_deps_checks.py (fixtures/auto-merge-deps/) decide here as they
+decide there. The workflow is read with yq and its run step is executed with
+python3 stubbed.
+"""
+
+import copy
+import json
+import os
+import pathlib
+import subprocess
+import tempfile
+import unittest
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+SCRIPT = ROOT / "scripts/central_queue.py"
+WORKFLOW = ROOT / ".github/workflows/central-merge-queue.yml"
+FIXTURES = pathlib.Path(__file__).resolve().parent / "fixtures/auto-merge-deps"
+ORG = "lufox-digital"
+HEAD = "0123456789abcdef0123456789abcdef01234567"
+OLD_HEAD = "f" * 40
+
+GH_STUB = r"""#!/usr/bin/env python3
+import json, os, pathlib, sys
+d = pathlib.Path(os.environ["STUB_DIR"])
+args = sys.argv[1:]
+scenario = json.loads((d / "scenario.json").read_text())
+query = next(a[len("query="):] for a in args if a.startswith("query="))
+fields = {a.split("=", 1)[0]: a.split("=", 1)[1] for a in args if "=" in a and not a.startswith("query=")}
+
+
+def log(kind, **kw):
+    with (d / "calls.jsonl").open("a") as out:
+        out.write(json.dumps({"kind": kind, **kw}) + "\n")
+
+
+def count(key):
+    path = d / f"count-{key}"
+    n = int(path.read_text()) + 1 if path.exists() else 1
+    path.write_text(str(n))
+    return n
+
+
+def fail(message, code=1):
+    print(message, file=sys.stderr)
+    sys.exit(code)
+
+
+assert args[:2] == ["api", "graphql"], args
+if "search(" in query:
+    assert "--paginate" in args and "--slurp" in args, args
+    log("search", q=fields["q"])
+    if scenario.get("search_fail"):
+        fail("HTTP 502")
+    print(json.dumps(scenario["search"]))
+elif "enqueuePullRequest" in query:
+    assert "expectedHeadOid: $oid" in query, query
+    log("enqueue", id=fields["id"], oid=fields["oid"])
+    if scenario.get("enqueue_fail"):
+        fail(scenario["enqueue_fail"])
+    (d / "queued").write_text("1")
+    print(json.dumps({"data": {"enqueuePullRequest": {"mergeQueueEntry": {"id": "e", "position": 1}}}}))
+elif "disablePullRequestAutoMerge" in query:
+    log("disable", id=fields["id"])
+    if scenario.get("disable_fail"):
+        fail("gh: cannot disable")
+    (d / "disabled").write_text("1")
+    print(json.dumps({"data": {"disablePullRequestAutoMerge": {"clientMutationId": None}}}))
+elif "statusCheckRollup" in query:
+    assert "--paginate" in args and "--slurp" in args, args
+    assert "number" in fields, args
+    log("checks", repo=fields["repo"], number=fields["number"])
+    if scenario.get("checks_fail"):
+        fail("HTTP 502")
+    print(json.dumps(scenario["checks"]))
+else:
+    n = count("read")
+    log("read", repo=fields["repo"], number=fields["number"])
+    if n <= scenario.get("read_fail_first", 0):
+        fail("HTTP 502")
+    pr = json.loads(json.dumps(scenario["pr"]))
+    if scenario.get("moved_after_disable") and (d / "disabled").exists():
+        pr["headRefOid"] = "e" * 40
+    if (d / "disabled").exists() and not scenario.get("stays_armed"):
+        pr["autoMergeRequest"] = None
+    if (d / "queued").exists() and not scenario.get("not_queued_after_enqueue"):
+        pr["isInMergeQueue"] = True
+    print(json.dumps({"data": {"repository": {"pullRequest": pr}}}))
+"""
+
+
+def load(name):
+    return json.loads((FIXTURES / f"{name}.json").read_text())
+
+
+def contexts(pages):
+    for page in pages:
+        yield page["data"]["repository"]["pullRequest"]["commits"]["nodes"][0]["commit"][
+            "statusCheckRollup"]["contexts"]["nodes"]
+
+
+def with_status(pages, state):
+    """The pages with renovate/stability-days in the given state, replacing a recorded one."""
+    pages = copy.deepcopy(pages)
+    for nodes in contexts(pages):
+        nodes[:] = [n for n in nodes if n.get("context") != "renovate/stability-days"]
+    next(contexts(pages)).append({"__typename": "StatusContext", "context": "renovate/stability-days",
+                                  "state": state})
+    return pages
+
+
+def without_checks(pages):
+    pages = copy.deepcopy(pages)
+    for nodes in contexts(pages):
+        nodes[:] = []
+    return pages
+
+
+def pull_request(**kw):
+    pr = {"id": "PR_1", "state": "OPEN", "isDraft": False, "headRefOid": HEAD, "baseRefName": "main",
+          "isInMergeQueue": False, "isMergeQueueEnabled": True, "author": {"login": "renovate"},
+          "labels": {"nodes": []}, "autoMergeRequest": None,
+          "reviews": {"nodes": [{"author": {"login": "github-actions"}, "commit": {"oid": HEAD}}]}}
+    pr.update(kw)
+    return pr
+
+
+def candidate(number=1, repo="example", queue=True):
+    return {"number": number, "baseRefName": "main", "isMergeQueueEnabled": queue,
+            "repository": {"nameWithOwner": f"{ORG}/{repo}"}, "author": {"login": "renovate"}}
+
+
+def search_pages(*nodes, per_page=50):
+    chunks = [list(nodes[i:i + per_page]) for i in range(0, len(nodes), per_page)] or [[]]
+    return [{"data": {"search": {"issueCount": len(nodes), "pageInfo": {"hasNextPage": False},
+                                 "nodes": chunk}}} for chunk in chunks]
+
+
+GREEN = load("t3x-nr-vault-478")
+
+
+def scenario(**kw):
+    base = {"search": search_pages(candidate()), "pr": pull_request(), "checks": GREEN}
+    base.update(kw)
+    return base
+
+
+def run_script(scn, *args, env=None):
+    """Run the script; return (exit code, stdout, the calls gh got, as dicts)."""
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = pathlib.Path(tmp)
+        (tmp / "bin").mkdir()
+        gh = tmp / "bin" / "gh"
+        gh.write_text(GH_STUB)
+        gh.chmod(0o755)
+        (tmp / "scenario.json").write_text(json.dumps(scn))
+        environment = {**os.environ, "PATH": f"{tmp / 'bin'}:{os.environ['PATH']}", "STUB_DIR": str(tmp),
+                       "CENTRAL_QUEUE_ORG": ORG, "CENTRAL_QUEUE_RETRY_PAUSE": "0", "PYTHONDONTWRITEBYTECODE": "1",
+                       **(env or {})}
+        result = subprocess.run(["python3", "-I", str(SCRIPT), *args], env=environment,
+                                capture_output=True, text=True)
+        calls_file = tmp / "calls.jsonl"
+        calls = [json.loads(line) for line in calls_file.read_text().splitlines()] if calls_file.exists() else []
+        return result.returncode, result.stdout + result.stderr, calls
+
+
+def kinds(calls):
+    return [c["kind"] for c in calls]
+
+
+def changes(calls):
+    return [k for k in kinds(calls) if k in ("enqueue", "disable")]
+
+
+class DecisionTest(unittest.TestCase):
+    """Which pull requests get enqueued, and that every other one is left alone."""
+
+    def assert_skipped(self, scn, reason, args=()):
+        code, output, calls = run_script(scn, *args)
+        self.assertEqual(code, 0, output)
+        self.assertIn(f"{ORG}/example#1: skip - ", output)
+        self.assertIn(reason, output)
+        self.assertEqual(changes(calls), [], output)
+
+    def test_an_approved_green_pull_request_is_enqueued_at_the_head_that_was_read(self):
+        code, output, calls = run_script(scenario())
+        self.assertEqual(code, 0, output)
+        self.assertIn(f"{ORG}/example#1: enqueue - 0123456 approved, ", output)
+        self.assertEqual([c for c in calls if c["kind"] == "enqueue"],
+                         [{"kind": "enqueue", "id": "PR_1", "oid": HEAD}])
+        self.assertIn("Summary: 1 enqueue", output)
+
+    def test_the_search_asks_for_open_renovate_pull_requests_of_the_organisation(self):
+        _, _, calls = run_script(scenario())
+        query = next(c["q"] for c in calls if c["kind"] == "search")
+        for part in (f"org:{ORG}", "is:pr", "is:open", "author:app/renovate", "archived:false"):
+            self.assertIn(part, query)
+
+    def test_a_dry_run_names_the_decision_and_changes_nothing(self):
+        code, output, calls = run_script(scenario(), "--dry-run")
+        self.assertEqual(code, 0, output)
+        self.assertIn(f"{ORG}/example#1: would enqueue - ", output)
+        self.assertIn("(dry run)", output)
+        self.assertEqual(changes(calls), [])
+
+    def test_a_pull_request_that_is_not_open_is_left_alone(self):
+        for state in ("CLOSED", "MERGED"):
+            with self.subTest(state=state):
+                self.assert_skipped(scenario(pr=pull_request(state=state)), "not open")
+
+    def test_a_draft_is_left_alone(self):
+        self.assert_skipped(scenario(pr=pull_request(isDraft=True)), "draft")
+
+    def test_a_pull_request_of_someone_else_is_left_alone(self):
+        for login in ("dependabot", "someone", "renovate-fork"):
+            with self.subTest(login=login):
+                self.assert_skipped(scenario(pr=pull_request(author={"login": login})), "not a Renovate")
+
+    def test_a_base_branch_without_a_merge_queue_is_left_alone_even_when_the_search_said_otherwise(self):
+        self.assert_skipped(scenario(pr=pull_request(isMergeQueueEnabled=False)), "has no merge queue")
+
+    def test_a_queued_pull_request_is_left_alone(self):
+        self.assert_skipped(scenario(pr=pull_request(isInMergeQueue=True)), "already in the merge queue")
+
+    def test_each_hold_label_stops_it(self):
+        for label in ("deps-no-automerge", "deps-major"):
+            with self.subTest(label=label):
+                labels = {"nodes": [{"name": "dependencies"}, {"name": label}]}
+                self.assert_skipped(scenario(pr=pull_request(labels=labels)), f"hold label {label}")
+
+    def test_an_approval_of_another_commit_does_not_count(self):
+        reviews = {"nodes": [{"author": {"login": "github-actions"}, "commit": {"oid": OLD_HEAD}}]}
+        self.assert_skipped(scenario(pr=pull_request(reviews=reviews)), "no approval of 0123456")
+
+    def test_an_approval_by_someone_else_does_not_count(self):
+        reviews = {"nodes": [{"author": {"login": "someone"}, "commit": {"oid": HEAD}}]}
+        self.assert_skipped(scenario(pr=pull_request(reviews=reviews)), "no approval of 0123456")
+
+    def test_a_pull_request_without_any_approval_is_left_alone(self):
+        self.assert_skipped(scenario(pr=pull_request(reviews={"nodes": []})), "no approval of 0123456")
+
+    def test_a_failed_check_stops_it(self):
+        self.assert_skipped(scenario(checks=load("t3x-contexts-221")), "failed: ")
+
+    def test_a_cancelled_check_without_a_replacement_stops_it(self):
+        self.assert_skipped(scenario(checks=load("ldap-manager-717")), "cancelled without a replacement")
+
+    def test_a_pending_check_stops_it(self):
+        pages = copy.deepcopy(GREEN)
+        node = next(n for nodes in contexts(pages) for n in nodes if n.get("status") == "COMPLETED")
+        node["status"], node["conclusion"] = "IN_PROGRESS", None
+        self.assert_skipped(scenario(checks=pages), "check(s) pending")
+
+    def test_an_empty_check_list_stops_it(self):
+        self.assert_skipped(scenario(checks=without_checks(GREEN)), "no checks reported yet")
+
+    def test_a_stability_status_that_has_not_passed_stops_it(self):
+        for state in ("PENDING", "FAILURE", "ERROR"):
+            with self.subTest(state=state):
+                self.assert_skipped(scenario(checks=with_status(GREEN, state)),
+                                    f"renovate/stability-days is {state.lower()}")
+
+    def test_a_passed_stability_status_is_named_and_a_missing_one_is_said_to_be_missing(self):
+        _, output, _ = run_script(scenario(checks=with_status(GREEN, "SUCCESS")))
+        self.assertIn("renovate/stability-days passed", output)
+        _, output, _ = run_script(scenario())
+        self.assertIn("no renovate/stability-days status", output)
+
+    def test_an_armed_auto_merge_request_is_cleared_before_the_enqueue(self):
+        code, output, calls = run_script(scenario(pr=pull_request(autoMergeRequest={"enabledAt": "2026-12-18"})))
+        self.assertEqual(code, 0, output)
+        self.assertEqual(changes(calls), ["disable", "enqueue"])
+        self.assertIn(": enqueue - ", output)
+
+    def test_an_armed_request_that_cannot_be_cleared_is_an_error_and_nothing_is_enqueued(self):
+        armed = pull_request(autoMergeRequest={"enabledAt": "2026-12-18"})
+        code, output, calls = run_script(scenario(pr=armed, stays_armed=True))
+        self.assertEqual(code, 1, output)
+        self.assertIn("could not be cleared", output)
+        self.assertNotIn("enqueue", kinds(calls))
+        code, output, calls = run_script(scenario(pr=armed, disable_fail=True))
+        self.assertEqual(code, 1, output)
+        self.assertNotIn("enqueue", kinds(calls))
+
+    def test_a_dry_run_clears_nothing_and_says_it_would(self):
+        armed = pull_request(autoMergeRequest={"enabledAt": "2026-12-18"})
+        code, output, calls = run_script(scenario(pr=armed), "--dry-run")
+        self.assertEqual(code, 0, output)
+        self.assertIn("would clear an armed auto-merge request", output)
+        self.assertEqual(changes(calls), [])
+
+    def test_a_branch_that_moved_while_the_request_was_cleared_is_not_enqueued(self):
+        armed = pull_request(autoMergeRequest={"enabledAt": "2026-12-18"})
+        code, output, calls = run_script(scenario(pr=armed, moved_after_disable=True))
+        self.assertEqual(code, 0, output)
+        self.assertIn("the branch moved", output)
+        self.assertNotIn("enqueue", kinds(calls))
+
+    def test_a_refusal_by_github_is_a_decision_and_a_server_error_is_a_failure(self):
+        code, output, _ = run_script(scenario(enqueue_fail="gh: Pull request is not mergeable"))
+        self.assertEqual(code, 0, output)
+        self.assertIn("skip - GitHub refused the enqueue", output)
+        code, output, _ = run_script(scenario(enqueue_fail="HTTP 502"))
+        self.assertEqual(code, 1, output)
+        self.assertIn(f"::warning::{ORG}/example#1: error - enqueue failed", output)
+
+    def test_an_enqueue_that_did_not_queue_the_pull_request_is_a_failure(self):
+        code, output, _ = run_script(scenario(not_queued_after_enqueue=True))
+        self.assertEqual(code, 1, output)
+        self.assertIn("not in the queue", output)
+
+
+class ListingTest(unittest.TestCase):
+    def test_every_page_of_the_search_is_decided(self):
+        nodes = [candidate(number=n) for n in range(1, 121)]
+        code, output, calls = run_script(scenario(search=search_pages(*nodes)), "--dry-run")
+        self.assertEqual(code, 0, output)
+        self.assertEqual(output.count(": would enqueue - "), 120)
+
+    def test_a_search_that_returned_fewer_pull_requests_than_it_counted_stops_the_run(self):
+        pages = search_pages(candidate(1), candidate(2))
+        pages[0]["data"]["search"]["issueCount"] = 3
+        code, output, calls = run_script(scenario(search=pages))
+        self.assertEqual(code, 1, output)
+        self.assertIn("::error::Could not list", output)
+        self.assertEqual([k for k in kinds(calls) if k != "search"], [])
+
+    def test_an_unreadable_search_stops_the_run_before_anything_is_changed(self):
+        code, output, calls = run_script(scenario(search_fail=True))
+        self.assertEqual(code, 1, output)
+        self.assertIn("::error::Could not list", output)
+        self.assertEqual(kinds(calls), ["search"] * 3)
+
+    def test_a_pull_request_the_search_shows_without_a_queue_is_not_read_again(self):
+        code, output, calls = run_script(scenario(search=search_pages(candidate(1, queue=False))))
+        self.assertEqual(code, 0, output)
+        self.assertIn(f"{ORG}/example#1: skip - base branch main has no merge queue", output)
+        self.assertEqual(kinds(calls), ["search"])
+
+    def test_nothing_to_do_is_a_clean_run(self):
+        code, output, _ = run_script(scenario(search=search_pages()))
+        self.assertEqual(code, 0, output)
+        self.assertIn("Summary: nothing to do", output)
+
+    def test_one_unreadable_pull_request_is_reported_and_the_others_are_still_decided(self):
+        scn = scenario(search=search_pages(candidate(1), candidate(2)), read_fail_first=3)
+        code, output, calls = run_script(scn, "--dry-run")
+        self.assertEqual(code, 1, output)
+        self.assertIn(f"::warning::{ORG}/example#1: error - unreadable", output)
+        self.assertIn(f"{ORG}/example#2: would enqueue - ", output)
+        self.assertEqual(kinds(calls).count("read"), 4)
+
+    def test_unreadable_checks_are_an_error_and_not_an_empty_list(self):
+        code, output, calls = run_script(scenario(checks_fail=True))
+        self.assertEqual(code, 1, output)
+        self.assertIn("error - unreadable", output)
+        self.assertEqual(changes(calls), [])
+
+    def test_a_run_that_is_out_of_time_says_so_and_fails(self):
+        scn = scenario(search=search_pages(candidate(1), candidate(2)))
+        code, output, calls = run_script(scn, "--max-minutes", "0")
+        self.assertEqual(code, 1, output)
+        self.assertIn("ran out of time", output)
+        self.assertIn("2 pull request(s) wait", output)
+        self.assertEqual(kinds(calls), ["search"])
+
+    def test_a_missing_organisation_is_an_error(self):
+        code, output, calls = run_script(scenario(), env={"CENTRAL_QUEUE_ORG": ""})
+        self.assertEqual(code, 1, output)
+        self.assertEqual(calls, [])
+
+    def test_the_check_programs_are_the_ones_of_auto_merge_deps(self):
+        # No copy: they are read from the workflow, so a change there reaches the job.
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("central_queue", SCRIPT)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        programs = module.Programs()
+        self.assertIn("pending: [.[]", programs.checks_select)
+        self.assertIn("statusCheckRollup", programs.checks_query)
+        self.assertIn("deps-no-automerge", programs.hold_select)
+
+
+def workflow(expression):
+    return subprocess.run(["yq", expression, str(WORKFLOW)], check=True, capture_output=True, text=True).stdout.rstrip("\n")
+
+
+class WorkflowTest(unittest.TestCase):
+    def test_it_runs_every_thirty_minutes_and_on_demand(self):
+        crons = json.loads(workflow(".on.schedule | map(.cron) | to_json"))
+        self.assertEqual(crons, ["7,37 * * * *"])
+        self.assertEqual(json.loads(workflow(".on | keys | to_json")), ["schedule", "workflow_dispatch"])
+
+    def test_a_manual_run_is_a_dry_run_unless_it_says_otherwise(self):
+        self.assertEqual(workflow('.on.workflow_dispatch.inputs."dry-run".default'), "true")
+        self.assertEqual(workflow('.on.workflow_dispatch.inputs."dry-run".type'), "boolean")
+        # A scheduled run has no inputs, so the expression falls through to false.
+        self.assertEqual(workflow(".jobs.enqueue.env.DRY_RUN"), "${{ inputs.dry-run && 'true' || 'false' }}")
+
+    def run_step(self, dry_run):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = pathlib.Path(tmp)
+            (tmp / "bin").mkdir()
+            python = tmp / "bin" / "python3"
+            python.write_text('#!/bin/sh\necho "python3 $*"\n')
+            python.chmod(0o755)
+            env = {**os.environ, "PATH": f"{tmp / 'bin'}:{os.environ['PATH']}", "DRY_RUN": dry_run}
+            program = workflow('.jobs.enqueue.steps[] | select(.name == "Decide and enqueue") | .run')
+            result = subprocess.run(["bash", "-c", program], env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return result.stdout.strip()
+
+    def test_the_dry_run_flag_reaches_the_script_and_only_then(self):
+        self.assertEqual(self.run_step("true"), "python3 scripts/central_queue.py --dry-run")
+        self.assertEqual(self.run_step("false"), "python3 scripts/central_queue.py")
+
+    def test_two_runs_never_overlap(self):
+        self.assertEqual(workflow(".jobs.enqueue.concurrency.group"), "central-merge-queue")
+        self.assertEqual(workflow(".jobs.enqueue.concurrency.cancel-in-progress"), "false")
+
+    def test_the_run_time_is_bounded_and_the_script_stops_before_the_job_does(self):
+        timeout = int(workflow(".jobs.enqueue.timeout-minutes"))
+        budget = float(workflow('.jobs.enqueue.steps[] | select(.name == "Decide and enqueue") | .env.CENTRAL_QUEUE_MAX_MINUTES'))
+        self.assertLessEqual(timeout, 20)
+        # The script starts no new pull request after its budget; the one running
+        # may take up to a few calls of 90 seconds each, plus the setup steps.
+        self.assertLess(budget + 4, timeout)
+
+    def test_the_token_is_the_apps_with_exactly_the_four_permissions_and_no_repository_list(self):
+        step = '.jobs.enqueue.steps[] | select(.id == "app-token")'
+        self.assertEqual(sorted(json.loads(workflow(step + " | .with | keys | to_json"))),
+                         ["client-id", "owner", "permission-checks", "permission-contents",
+                          "permission-pull-requests", "permission-statuses", "private-key"])
+        self.assertEqual(workflow(step + ' | .with."permission-contents"'), "write")
+        self.assertEqual(workflow(step + ' | .with."permission-pull-requests"'), "write")
+        self.assertEqual(workflow(step + ' | .with."permission-checks"'), "read")
+        self.assertEqual(workflow(step + ' | .with."permission-statuses"'), "read")
+        self.assertEqual(workflow(step + " | .with.owner"), "${{ github.repository_owner }}")
+        self.assertEqual(workflow(step + ' | .with."client-id"'), "${{ secrets.PROJECT_APP_ID }}")
+        self.assertEqual(workflow(step + ' | .with."private-key"'), "${{ secrets.PROJECT_APP_PRIVATE_KEY }}")
+
+    def test_the_script_runs_with_the_app_token_and_never_falls_back_to_github_token(self):
+        env = json.loads(workflow('.jobs.enqueue.steps[] | select(.name == "Decide and enqueue") | .env | to_json'))
+        self.assertEqual(env["GH_TOKEN"], "${{ steps.app-token.outputs.token }}")
+        self.assertEqual(env["CENTRAL_QUEUE_ORG"], "${{ github.repository_owner }}")
+
+    def test_the_job_has_no_permission_beyond_reading_its_own_checkout(self):
+        self.assertEqual(json.loads(workflow(".permissions | to_json")), {})
+        self.assertEqual(json.loads(workflow(".jobs.enqueue.permissions | to_json")), {"contents": "read"})
+
+    def test_a_fork_does_not_run_it(self):
+        self.assertEqual(workflow(".jobs.enqueue.if"), "github.repository == 'lufox-digital/.github'")
+
+
+if __name__ == "__main__":
+    unittest.main()
