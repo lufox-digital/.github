@@ -205,7 +205,10 @@ jobs:
           COUNT=$(printf '%s' "$RUN_PRS" | jq 'length' 2>/dev/null) || stop "The event holds no pull request list"
           [ "$COUNT" = "1" ] || stop "The completed run belongs to $COUNT pull requests, not exactly one"
           NUMBER=$(printf '%s' "$RUN_PRS" | jq -r '.[0].number')
-          case "$NUMBER" in ''|*[!0-9]*) stop "The pull request number is not a number" ;; esac
+          case "$NUMBER" in
+            ''|*[!0-9]*) stop "The pull request number is not a number" ;;
+            *) ;;
+          esac
 
           PR=$(gh api "repos/$REPO/pulls/$NUMBER" 2>/dev/null) || stop "Could not read pull request #$NUMBER"
           FOUND=$(printf '%s' "$PR" | jq -c --arg sha "$RUN_HEAD_SHA" --arg ref "$RUN_HEAD_BRANCH"             --arg repo "$REPO" "$PR_SELECT" 2>/dev/null) || stop "Could not evaluate pull request #$NUMBER"
