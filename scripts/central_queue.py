@@ -44,6 +44,7 @@ that list are failures.
 from __future__ import annotations
 
 import argparse
+import datetime
 import json
 import os
 import pathlib
@@ -78,6 +79,8 @@ FAULT = re.compile(r"HTTP [45]\d\d|\brate limit|\babuse\b|\bnot accessible\b|\bb
 # Seen from enablePullRequestAutoMerge; the token lacks the workflows permission, which a
 # pull request that changes .github/workflows needs. A fault of the App, never a decision.
 WORKFLOWS = re.compile(r"refusing to allow an? (GitHub )?(App|OAuth App)\b|without .workflows. permission", re.IGNORECASE)
+# GitHub's search returns at most 1000 results, however many it counts.
+SEARCH_LIMIT = 1000
 CALL_TIMEOUT_SECONDS = 90
 READ_ATTEMPTS = 3
 RETRY_PAUSE_SECONDS = float(os.environ.get("CENTRAL_QUEUE_RETRY_PAUSE", "5"))
@@ -208,50 +211,89 @@ def candidates(org: str) -> list[dict]:
     """Open pull requests of Renovate in the organisation, all pages."""
     pages = read_with_retries(SEARCH_QUERY, {"q": f"org:{org} is:pr is:open author:app/{AUTHOR} archived:false"},
                               paginate=True)
-    found = [node for page in pages for node in page["data"]["search"]["nodes"] if node]
-    expected = pages[0]["data"]["search"]["issueCount"]
-    if len(found) != expected:
-        # The search reads at most 1000 results; fewer than counted means pages were lost.
-        raise Unreadable(f"search counted {expected} pull requests and returned {len(found)}")
+    # A pull request that Renovate opens or closes between two pages moves the later ones, so a
+    # page can repeat or miss one: take each pull request once.
+    by_key = {(n["repository"]["nameWithOwner"], n["number"]): n
+              for page in pages for n in page["data"]["search"]["nodes"] if n}
+    found = list(by_key.values())
+    first, last = pages[0]["data"]["search"]["issueCount"], pages[-1]["data"]["search"]["issueCount"]
+    if max(first, last) >= SEARCH_LIMIT or len(found) >= SEARCH_LIMIT:
+        raise Unreadable(f"the search counted {max(first, last)} pull requests and reads at most {SEARCH_LIMIT}")
+    if not min(first, last) <= len(found) <= max(first, last):
+        # More than the counts of the first and the last page allow: pages were lost.
+        raise Unreadable(f"the search counted {first} pull requests on its first page and {last} on its "
+                         f"last and returned {len(found)}")
     return found
 
 
 def stability_state(pages: list) -> str | None:
+    # A head without any check has statusCheckRollup: null.
     for page in pages:
-        pr = page["data"]["repository"]["pullRequest"]
-        for context in pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["contexts"]["nodes"]:
-            if context.get("__typename") == "StatusContext" and context.get("context") == STABILITY_STATUS:
-                return context.get("state")
+        pr = page["data"]["repository"]["pullRequest"] or {}
+        for commit in (pr.get("commits") or {}).get("nodes") or []:
+            rollup = ((commit or {}).get("commit") or {}).get("statusCheckRollup") or {}
+            for context in (rollup.get("contexts") or {}).get("nodes") or []:
+                if context.get("__typename") == "StatusContext" and context.get("context") == STABILITY_STATUS:
+                    return context.get("state")
     return None
 
 
-def removed_from_queue(pr: dict) -> str | None:
+# Reasons of a RemovedFromMergeQueueEvent that only a new head or a person can change. Measured on
+# the Renovate pull requests of the organisation on 2026-12-18 (1000 results, open and merged): merged
+# 754, checks_timed_out 159, failed_checks 27, manual 3, merge_conflict 3.
+HOLD_REASONS = {"failed_checks", "merge_conflict", "manual"}
+RETRY_AFTER = datetime.timedelta(hours=24)
+
+
+def utc(stamp: str) -> datetime.datetime:
+    return datetime.datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+
+
+def removed_from_queue(pr: dict, now: datetime.datetime | None = None) -> str | None:
     """Why the merge queue's earlier removal of this pull request holds it, if it does.
 
-    A removal (failed or timed-out checks, a conflict) leaves the pull request open,
-    and enqueueing it again every run only repeats it. The event's beforeCommit is not
-    the pull request's head (measured on the open Renovate pull requests of the
-    organisation on 2026-12-18: never equal), so the head cannot be compared with it.
-    The head commit's date can: a head committed before the latest removal is the head
-    the queue gave up on, and a rebased or updated branch has a newer one.
+    The event's beforeCommit is not the pull request's head (measured on the open Renovate
+    pull requests of the organisation on 2026-12-18: never equal), so the head commit's
+    date decides which removals count: one after the head was committed is a removal of
+    this head, and a rebased or updated branch has a newer head.
+
+    A removal for a reason that needs a new head (failed checks, a merge conflict) or a
+    person (a manual removal) holds the pull request until there is one. Any other
+    reason, a timeout above all, says nothing about the head, and Renovate rebases no
+    branch without a conflict: such a pull request is tried again, at most once per 24
+    hours after the latest removal.
     """
     events = pr["timelineItems"]
     if not events["filteredCount"]:
         return None
-    removed = max((e["createdAt"] for e in events["nodes"] if e.get("createdAt")), default=None)
+    dated = [e for e in events["nodes"] if e.get("createdAt")]
     commits = pr["commits"]["nodes"]
     committed = commits[0]["commit"]["committedDate"] if commits and commits[0].get("commit") else None
-    if removed is None or committed is None:
+    if not dated or committed is None:
         return f"the merge queue removed it {events['filteredCount']} time(s) before and the head's age is unknown"
-    if removed >= committed:
-        reasons = ", ".join(sorted({e.get("reason") or "no reason" for e in events["nodes"]}))
-        return f"the merge queue removed it on {removed} ({reasons}), after the current head was committed on {committed}"
+    current = [e for e in dated if e["createdAt"] >= committed]
+    if not current:
+        return None
+    holding = sorted({e.get("reason") or "no reason" for e in current if e.get("reason") in HOLD_REASONS})
+    latest = max(current, key=lambda e: e["createdAt"])
+    if holding:
+        return (f"the merge queue removed it ({', '.join(holding)}) after the current head was committed on "
+                f"{committed}; it waits for a new head")
+    retry = utc(latest["createdAt"]) + RETRY_AFTER
+    if (now or datetime.datetime.now(datetime.timezone.utc)) < retry:
+        return (f"the merge queue removed it on {latest['createdAt']} ({latest.get('reason') or 'no reason'}); "
+                f"it is tried again at most once per 24 hours, next after {retry.strftime('%Y-%m-%dT%H:%M:%SZ')}")
     return None
+
+
+def read_pull_request(owner: str, repo: str, number: int) -> dict | None:
+    answer = read_with_retries(PR_QUERY, {"owner": owner, "repo": repo, "number": number})
+    return ((answer.get("data") or {}).get("repository") or {}).get("pullRequest")
 
 
 def evaluate(programs: Programs, owner: str, repo: str, number: int, dry_run: bool) -> tuple[str, str]:
     """Return (decision, reason). Decisions: enqueue, would enqueue, skip, error."""
-    pr = read_with_retries(PR_QUERY, {"owner": owner, "repo": repo, "number": number})["data"]["repository"]["pullRequest"]
+    pr = read_pull_request(owner, repo, number)
     if not pr:
         return "skip", "the pull request is gone"
     if pr["state"] != "OPEN":
@@ -309,7 +351,9 @@ def evaluate(programs: Programs, owner: str, repo: str, number: int, dry_run: bo
 
     if state["armed"]:
         graphql(DISABLE_AUTO_MUTATION, {"id": pr["id"]})
-        again = read_with_retries(PR_QUERY, {"owner": owner, "repo": repo, "number": number})["data"]["repository"]["pullRequest"]
+        again = read_pull_request(owner, repo, number)
+        if not again:
+            return "error", "the pull request could not be read again after the auto-merge request was cleared"
         if again["autoMergeRequest"] is not None:
             return "error", "an armed auto-merge request could not be cleared"
         head = again["headRefOid"]
@@ -317,13 +361,23 @@ def evaluate(programs: Programs, owner: str, repo: str, number: int, dry_run: bo
             return "skip", "the branch moved while the auto-merge request was cleared"
     try:
         graphql(ENQUEUE_MUTATION, {"id": pr["id"], "oid": head})
-    except Refused as error:
-        # GitHub refusing the entry (conflict, missing review) is the pull
-        # request's state, not a fault of this run; the next run asks again.
-        return "skip", f"GitHub refused the enqueue: {str(error).split(': ', 1)[-1][:160]}"
     except Unreadable as error:
+        # A push between the read and the enqueue is refused for the stale expectedHeadOid, in
+        # wording nobody has recorded: ask the pull request instead of the message.
+        try:
+            moved = read_pull_request(owner, repo, number)
+        except Unreadable:
+            moved = None
+        if moved and moved["headRefOid"] != head:
+            return "skip", f"head moved from {head[:7]} to {moved['headRefOid'][:7]} while it was enqueued"
+        if isinstance(error, Refused):
+            # GitHub refusing the entry (conflict, missing review) is the pull
+            # request's state, not a fault of this run; the next run asks again.
+            return "skip", f"GitHub refused the enqueue: {str(error).split(': ', 1)[-1][:160]}"
         return "error", f"enqueue failed: {error}"
-    after = read_with_retries(PR_QUERY, {"owner": owner, "repo": repo, "number": number})["data"]["repository"]["pullRequest"]
+    after = read_pull_request(owner, repo, number)
+    if not after:
+        return "error", "the enqueue call succeeded but the pull request could not be read back"
     if after["state"] == "MERGED":
         # A queue with nothing ahead can merge the pull request before this read.
         return "enqueue", f"{head[:7]} approved, {green}, merged at once"
@@ -366,6 +420,8 @@ def main(argv: list[str]) -> int:
                 decision, reason = evaluate(programs, owner, repo, node["number"], args.dry_run)
             except Unreadable as error:
                 decision, reason = "error", f"unreadable: {error}"
+            except Exception as error:  # noqa: BLE001 - one pull request must not end the run for the rest
+                decision, reason = "error", f"unexpected {type(error).__name__}: {error}"
         counts[decision] = counts.get(decision, 0) + 1
         print(f"{'::warning::' if decision == 'error' else ''}{name}: {decision} - {reason}")
 

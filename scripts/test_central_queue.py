@@ -10,6 +10,7 @@ python3 stubbed.
 """
 
 import copy
+import datetime
 import json
 import os
 import pathlib
@@ -62,6 +63,7 @@ if "search(" in query:
 elif "enqueuePullRequest" in query:
     assert "expectedHeadOid: $oid" in query, query
     log("enqueue", id=fields["id"], oid=fields["oid"])
+    (d / "enqueue_attempted").write_text("1")
     if scenario.get("enqueue_fail"):
         fail(scenario["enqueue_fail"])
     (d / "queued").write_text("1")
@@ -84,7 +86,17 @@ else:
     log("read", repo=fields["repo"], number=fields["number"])
     if n <= scenario.get("read_fail_first", 0):
         fail("HTTP 502")
-    pr = json.loads(json.dumps(scenario["pr"]))
+    pr = json.loads(json.dumps(scenario.get("pr_by_number", {}).get(str(fields["number"]), scenario["pr"])))
+    if scenario.get("moved_on_enqueue") and (d / "enqueue_attempted").exists():
+        pr["headRefOid"] = "e" * 40
+    if scenario.get("read_fail_after_enqueue") and (d / "enqueue_attempted").exists():
+        fail("HTTP 502")
+    if scenario.get("gone_after_enqueue") and (d / "queued").exists():
+        print(json.dumps({"data": {"repository": {"pullRequest": None}}}))
+        sys.exit(0)
+    if scenario.get("gone_after_disable") and (d / "disabled").exists():
+        print(json.dumps({"data": {"repository": {"pullRequest": None}}}))
+        sys.exit(0)
     if scenario.get("moved_after_disable") and (d / "disabled").exists():
         pr["headRefOid"] = "e" * 40
     if (d / "disabled").exists() and not scenario.get("stays_armed"):
@@ -96,6 +108,12 @@ else:
             pr["isInMergeQueue"] = True
     print(json.dumps({"data": {"repository": {"pullRequest": pr}}}))
 """
+
+
+def ago(hours):
+    """A timestamp the given number of hours before now, in the form GitHub writes it."""
+    moment = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=hours)
+    return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def load(name):
@@ -410,7 +428,9 @@ class DecisionTest(unittest.TestCase):
         # Measured on the open Renovate pull requests of the organisation on 2026-12-18: the event's
         # beforeCommit is never the pull request's head, so the dates decide. lufox-digital/.github#659:
         # head committed 2026-12-11T19:42:10Z, removed 2026-12-11T23:24:56Z (checks_timed_out).
-        removal = {"createdAt": "2026-12-11T23:24:56Z", "reason": "checks_timed_out"}
+        # The reason there was checks_timed_out, which is retried (below); failed_checks, merge_conflict
+        # and manual hold for good, so the dates are tested with a reason that holds.
+        removal = {"createdAt": "2026-12-11T23:24:56Z", "reason": "failed_checks"}
         head = {"nodes": [{"commit": {"committedDate": "2026-12-11T19:42:10Z"}}]}
         for name, items, commits in (
                 ("removed after the head", {"filteredCount": 1, "nodes": [removal]}, head),
@@ -438,7 +458,119 @@ class DecisionTest(unittest.TestCase):
         self.assertEqual(code, 0, output)
         self.assertEqual(changes(calls), ["enqueue"], output)
 
-    def test_an_enqueue_that_did_not_queue_the_pull_request_is_a_failure(self):
+    def removed(self, reason, created, head_committed=HEAD_COMMITTED):
+        items = {"filteredCount": 1, "nodes": [{"createdAt": created, "reason": reason}]}
+        commits = {"nodes": [{"commit": {"committedDate": head_committed}}]}
+        return run_script(scenario(pr=pull_request(timelineItems=items, commits=commits)))
+
+    def test_a_removal_for_a_reason_that_needs_a_new_head_or_a_person_holds_for_good(self):
+        # Reasons of the removal events of the Renovate pull requests of the organisation, measured
+        # 2026-12-18 (1000 results, open and merged): merged 754, checks_timed_out 159, failed_checks 27,
+        # manual 3, merge_conflict 3. Open ones carried checks_timed_out (5) and merge_conflict (1).
+        for reason in ("failed_checks", "merge_conflict", "manual"):
+            with self.subTest(reason):
+                code, output, calls = self.removed(reason, ago(24 * 30), head_committed=ago(24 * 90))
+                self.assertEqual(code, 0, output)
+                self.assertIn(f"skip - the merge queue removed it ({reason}) after the current head", output)
+                self.assertIn("waits for a new head", output)
+                self.assertEqual(changes(calls), [], output)
+
+    def test_a_removal_for_any_other_reason_is_retried_once_per_24_hours(self):
+        for reason in ("checks_timed_out", "merged", "a_reason_nobody_recorded", None):
+            with self.subTest(f"{reason} an hour ago"):
+                code, output, calls = self.removed(reason, ago(1))
+                self.assertEqual(code, 0, output)
+                self.assertIn(f"skip - the merge queue removed it on ", output)
+                self.assertIn(f"({reason or 'no reason'}); it is tried again at most once per 24 hours", output)
+                self.assertEqual(changes(calls), [], output)
+            with self.subTest(f"{reason} 25 hours ago"):
+                code, output, calls = self.removed(reason, ago(25))
+                self.assertEqual(code, 0, output)
+                self.assertEqual(changes(calls), ["enqueue"], output)
+
+    def test_the_retry_window_runs_from_the_latest_removal_and_a_holding_reason_beats_a_timeout(self):
+        newest = {"createdAt": ago(1), "reason": "checks_timed_out"}
+        older = {"createdAt": ago(40), "reason": "checks_timed_out"}
+        held = {"createdAt": ago(30), "reason": "failed_checks"}
+        for name, nodes, outcome in (("an old and a fresh timeout", [older, newest], []),
+                                     ("a timeout and an older failed check", [held, newest], []),
+                                     ("two old timeouts", [{**older, "createdAt": ago(90)}, older], ["enqueue"])):
+            with self.subTest(name):
+                items = {"filteredCount": len(nodes), "nodes": nodes}
+                code, output, calls = run_script(scenario(pr=pull_request(timelineItems=items)))
+                self.assertEqual(code, 0, output)
+                self.assertEqual(changes(calls), outcome, output)
+
+    def test_a_removal_before_the_current_head_was_committed_does_not_count(self):
+        for reason in ("failed_checks", "merge_conflict", "manual", "checks_timed_out"):
+            with self.subTest(reason):
+                code, output, calls = self.removed(reason, ago(24 * 30), head_committed=ago(24))
+                self.assertEqual(changes(calls), ["enqueue"], output)
+
+    def test_a_head_without_any_check_is_a_skip_and_not_a_crash(self):
+        # GitHub answers statusCheckRollup: null for a head no check has reported on.
+        for name, mutate in (("rollup null", lambda c: c.update(statusCheckRollup=None)),
+                             ("no contexts", lambda c: c.update(statusCheckRollup={"contexts": None}))):
+            with self.subTest(name):
+                pages = copy.deepcopy(GREEN)
+                for page in pages:
+                    mutate(page["data"]["repository"]["pullRequest"]["commits"]["nodes"][0]["commit"])
+                code, output, calls = run_script(scenario(checks=pages))
+                self.assertEqual(code, 0, output)
+                self.assertIn("skip - no checks reported yet", output)
+                self.assertEqual(changes(calls), [], output)
+        for nodes in ([], None):
+            with self.subTest(commits=nodes):
+                pages = copy.deepcopy(GREEN)
+                for page in pages:
+                    page["data"]["repository"]["pullRequest"]["commits"]["nodes"] = nodes
+                code, output, calls = run_script(scenario(checks=pages))
+                self.assertEqual(code, 0, output)
+                self.assertEqual(changes(calls), [], output)
+
+    def test_an_unexpected_failure_on_one_pull_request_is_its_error_and_the_next_one_is_decided(self):
+        scn = scenario(search=search_pages(candidate(1), candidate(2)),
+                       pr_by_number={"1": pull_request(labels=None)})
+        code, output, calls = run_script(scn, "--dry-run")
+        self.assertEqual(code, 1, output)
+        self.assertIn(f"::warning::{ORG}/example#1: error - unexpected TypeError", output)
+        self.assertIn(f"{ORG}/example#2: would enqueue - ", output)
+        self.assertIn("Summary: 1 error, 1 would enqueue", output)
+
+    def test_a_pull_request_that_is_gone_after_the_request_was_cleared_is_an_error(self):
+        armed = pull_request(autoMergeRequest={"enabledAt": "2026-12-18"})
+        code, output, calls = run_script(scenario(pr=armed, gone_after_disable=True))
+        self.assertEqual(code, 1, output)
+        self.assertIn("error - the pull request could not be read again", output)
+        self.assertNotIn("enqueue", kinds(calls))
+
+    def test_a_pull_request_that_cannot_be_read_back_after_the_enqueue_is_an_error(self):
+        code, output, calls = run_script(scenario(gone_after_enqueue=True))
+        self.assertEqual(code, 1, output)
+        self.assertIn("error - the enqueue call succeeded but the pull request could not be read back", output)
+
+    def test_a_head_that_moved_during_a_refused_enqueue_is_a_skip_whatever_the_message_says(self):
+        # The wording of the stale expectedHeadOid refusal is not recorded anywhere, so none is assumed.
+        for message in ("gh: a wording nobody has seen", "HTTP 502", "gh: Pull request is not mergeable",
+                        "gh: Resource not accessible by integration"):
+            with self.subTest(message):
+                code, output, calls = run_script(scenario(enqueue_fail=message, moved_on_enqueue=True))
+                self.assertEqual(code, 0, output)
+                self.assertIn("skip - head moved from 0123456 to eeeeeee while it was enqueued", output)
+        # Control: the same refusals with the head where it was keep their classification.
+        code, output, calls = run_script(scenario(enqueue_fail="gh: a wording nobody has seen"))
+        self.assertEqual(code, 1, output)
+        self.assertIn("error - enqueue failed", output)
+
+    def test_a_refused_enqueue_that_cannot_be_checked_for_a_moved_head_keeps_its_classification(self):
+        for message, code_expected, text in (("gh: a wording nobody has seen", 1, "error - enqueue failed"),
+                                             ("gh: Pull request is not mergeable", 0, "skip - GitHub refused the enqueue")):
+            with self.subTest(message):
+                code, output, calls = run_script(scenario(enqueue_fail=message, read_fail_after_enqueue=True))
+                self.assertEqual(code, code_expected, output)
+                self.assertIn(text, output)
+
+
         code, output, _ = run_script(scenario(not_queued_after_enqueue=True))
         self.assertEqual(code, 1, output)
         self.assertIn("not in the queue", output)
@@ -458,6 +590,51 @@ class ListingTest(unittest.TestCase):
         self.assertEqual(code, 1, output)
         self.assertIn("::error::Could not list", output)
         self.assertEqual([k for k in kinds(calls) if k != "search"], [])
+
+    def test_a_count_that_moved_between_pages_is_accepted_inside_the_first_and_the_last_count(self):
+        # Renovate opened or closed a pull request while the pages were read.
+        nodes = [candidate(number=n) for n in range(1, 121)]
+        for first, last in ((121, 119), (119, 121), (120, 122)):
+            with self.subTest(first=first, last=last):
+                pages = search_pages(*nodes)
+                pages[0]["data"]["search"]["issueCount"] = first
+                pages[-1]["data"]["search"]["issueCount"] = last
+                code, output, calls = run_script(scenario(search=pages), "--dry-run")
+                self.assertEqual(code, 0, output)
+                self.assertEqual(output.count(": would enqueue - "), 120)
+
+    def test_a_set_outside_the_first_and_the_last_count_stops_the_run(self):
+        nodes = [candidate(number=n) for n in range(1, 121)]
+        for first, last in ((125, 130), (110, 115), (121, 125)):
+            with self.subTest(first=first, last=last):
+                pages = search_pages(*nodes)
+                pages[0]["data"]["search"]["issueCount"] = first
+                pages[-1]["data"]["search"]["issueCount"] = last
+                code, output, calls = run_script(scenario(search=pages), "--dry-run")
+                self.assertEqual(code, 1, output)
+                self.assertIn("::error::Could not list", output)
+
+    def test_a_pull_request_a_page_repeats_is_decided_once(self):
+        # A pull request closed ahead of the second page shifts the results, so one shows twice.
+        one, two, three = candidate(1), candidate(2), candidate(3)
+        pages = search_pages(one, two, three, per_page=2)
+        pages[1]["data"]["search"]["nodes"].insert(0, two)
+        for page in pages:
+            page["data"]["search"]["issueCount"] = 3
+        code, output, calls = run_script(scenario(search=pages), "--dry-run")
+        self.assertEqual(code, 0, output)
+        self.assertEqual(output.count(": would enqueue - "), 3)
+
+    def test_a_search_that_reached_the_cap_of_1000_results_stops_the_run(self):
+        for counted, returned in ((1000, 1000), (1500, 1000)):
+            with self.subTest(counted=counted):
+                pages = search_pages(*[candidate(number=n) for n in range(1, returned + 1)])
+                for page in pages:
+                    page["data"]["search"]["issueCount"] = counted
+                code, output, calls = run_script(scenario(search=pages), "--dry-run")
+                self.assertEqual(code, 1, output)
+                self.assertIn("reads at most 1000", output)
+                self.assertEqual([k for k in kinds(calls) if k != "search"], [])
 
     def test_an_unreadable_search_stops_the_run_before_anything_is_changed(self):
         code, output, calls = run_script(scenario(search_fail=True))
