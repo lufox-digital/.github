@@ -110,9 +110,10 @@ jobs:
         if: steps.app-token.outcome != 'success' && steps.probe.outcome == 'success'
         run: >-
           echo "::warning::The merge App could not be issued a token with checks: read and
-          statuses: read, but one with contents: write and pull-requests: write works, so the
-          installation lacks Checks (read) and/or Statuses (read). The central merge queue job is
-          inactive until the owner grants them; it read and changed nothing."
+          statuses: read, but one with contents: write and pull-requests: write could be issued
+          afterwards. One possible cause is that the installation lacks Checks (read) and/or
+          Statuses (read); a temporary GitHub or network fault is another. The central merge
+          queue job did nothing in this run; it read and changed nothing."
 
       - name: Fail when the App cannot mint at all
         if: steps.app-token.outcome != 'success' && steps.probe.outcome != 'success'

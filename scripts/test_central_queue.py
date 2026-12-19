@@ -104,7 +104,17 @@ elif "statusCheckRollup" in query:
     if scenario.get("checks_fail"):
         fail("HTTP 502")
     later = scenario.get("checks_second")
-    print(json.dumps(later if later and count("checks") >= 2 else scenario["checks"]))
+    n = count("checks")
+    pages = json.loads(json.dumps(later if later and n >= 2 else scenario["checks"]))
+    # The real query selects the oid of the commit the checks belong to: the pull request's head.
+    oid = scenario.get("checks_oid") or (scenario.get("second_read", {}).get("headRefOid") if n >= 2 else None) \
+        or scenario["pr"]["headRefOid"]
+    for page in pages:
+        pull = ((page.get("data") or {}).get("repository") or {}).get("pullRequest") or {}
+        for node in (pull.get("commits") or {}).get("nodes") or []:
+            if node and node.get("commit") is not None:
+                node["commit"]["oid"] = oid
+    print(json.dumps(pages))
 else:
     n = count("read")
     log("read", repo=fields["repo"], number=fields["number"])
@@ -478,6 +488,27 @@ class DecisionTest(unittest.TestCase):
                     self.assertIn("skip - repository has no workflow calling auto-merge-deps.yml", output)
                 else:
                     self.assertIn(f"{ORG}/example#1: would enqueue - ", output)
+
+    def test_the_caller_is_read_from_the_parsed_jobs(self):
+        printed = ("jobs:\n  t:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n"
+                   "          uses: lufox-digital/.github/.github/workflows/auto-merge-deps.yml@main\n")
+        quoted = 'jobs:\n  a:\n    "uses": lufox-digital/.github/.github/workflows/auto-merge-deps.yml@main\n'
+        for name, text, skipped in (("a quoted uses key", quoted, False),
+                                    ("a run block that only prints the line", printed, True)):
+            with self.subTest(name):
+                code, output, calls = run_script(scenario(workflows={"a.yml": text}), "--dry-run")
+                self.assertEqual(code, 0, output)
+                self.assertEqual("repository has no workflow calling auto-merge-deps.yml" in output, skipped, output)
+
+    def test_checks_that_describe_another_commit_than_the_head_stop_it(self):
+        self.assert_skipped(scenario(checks_oid="d" * 40), f"the checks describe ddddddd, not the head {HEAD[:7]}")
+
+    def test_a_pull_request_that_moved_after_the_enqueue_call_is_no_success(self):
+        # The answer carried no entry; the read-back finds the queue flag on a newer head.
+        code, output, calls = run_script(scenario(no_entry=True, moved_on_enqueue=True))
+        self.assertEqual(code, 0, output)
+        self.assertIn("skip - head moved from 0123456 to eeeeeee after the enqueue call", output)
+        self.assertNotIn(": enqueue - ", output)
 
     def test_a_failed_workflow_read_is_an_error_for_each_pull_request_of_the_repository(self):
         for broken in ("list", "file"):
@@ -1090,6 +1121,8 @@ class ListingTest(unittest.TestCase):
         programs = module.Programs()
         self.assertIn("pending: [.[]", programs.checks_select)
         self.assertIn("statusCheckRollup", programs.checks_query)
+        # The oid of the commit the checks belong to is added to the query, to compare it with the head.
+        self.assertIn("commit { oid statusCheckRollup", programs.checks_query)
         self.assertIn("deps-no-automerge", programs.hold_select)
 
 

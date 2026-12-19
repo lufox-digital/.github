@@ -89,8 +89,8 @@ SEARCH_LIMIT = 1000
 FAULT_TYPES = {"FORBIDDEN", "INSUFFICIENT_SCOPES", "RATE_LIMITED", "RATE_LIMIT", "UNAUTHORIZED",
                "SERVICE_UNAVAILABLE", "MAX_NODE_LIMIT_EXCEEDED", "TIMEOUT"}
 AUTO_MERGE_WORKFLOW = "auto-merge-deps.yml"
-# A `uses:` line, not a comment, that calls the shared workflow (or, for the controller, its action).
-AUTO_MERGE_CALL = re.compile(r"^\s*(?:-\s*)?uses:\s*\S*/auto-merge-deps\.yml@", re.M)
+# The `uses` of a job that calls the shared workflow, read from the parsed jobs.
+AUTO_MERGE_USES = re.compile(r"/auto-merge-deps\.yml@")
 CONTROLLER_REF = re.compile(r"/dependency-merge-controller(?:\.yml)?@")
 AUTO_MERGE_CHECK = "Auto-merge dependency PRs"
 CALL_TIMEOUT_SECONDS = 90
@@ -254,6 +254,9 @@ class Programs:
         self.checks_query = yq(MERGE_STEP + " | .env.CHECKS_QUERY")
         self.checks_select = yq(MERGE_STEP + " | .env.CHECKS_SELECT")
         self.hold_select = yq(LABEL_STEP + " | .env.HOLD_SELECT")
+        # auto-merge-deps.yml is pinned by a contract test, so its query is not edited: the oid of the
+        # commit the checks belong to is added here, to compare it with the head that gets enqueued.
+        self.checks_query = self.checks_query.replace("commit { statusCheckRollup", "commit { oid statusCheckRollup", 1)
         if not (self.checks_query and self.checks_select and self.hold_select) or "null" in (
                 self.checks_query, self.checks_select, self.hold_select):
             raise Unreadable(f"{WORKFLOW.name} no longer carries CHECKS_QUERY, CHECKS_SELECT and HOLD_SELECT")
@@ -318,6 +321,18 @@ def calls_controller(text: str) -> bool:
     return walk_for_controller_call(document)
 
 
+def calls_auto_merge_deps(text: str) -> bool:
+    """Whether a job of the workflow has a parsed `uses` that names auto-merge-deps.yml: a quoted key
+    counts, a line of a run: block or a comment does not."""
+    try:
+        document = json.loads(run(["yq", "-o=json", ".", "-"], stdin=text))
+    except json.JSONDecodeError as error:
+        raise Unreadable(f"a workflow that names {AUTO_MERGE_WORKFLOW} is no JSON after yq: {error}") from error
+    jobs = document.get("jobs") if isinstance(document, dict) else None
+    return isinstance(jobs, dict) and any(
+        isinstance(job, dict) and AUTO_MERGE_USES.search(str(job.get("uses", ""))) for job in jobs.values())
+
+
 def has_self_trigger(text: str) -> bool:
     """Whether a copy of auto-merge-deps.yml runs on pull_request_target itself (the repository that
     hosts the workflow handles its own pull requests that way). Decided from the parsed `on:` key."""
@@ -377,7 +392,7 @@ def repository_skip_reason(owner: str, repo: str) -> str | None:
         text = read_workflow(folder, name, owner, repo)
         if "dependency-merge-controller" in text and calls_controller(text):
             return "repository uses dependency-merge-controller; it enqueues itself"
-        calls_auto_merge = calls_auto_merge or bool(AUTO_MERGE_CALL.search(text)) or (
+        calls_auto_merge = calls_auto_merge or (AUTO_MERGE_WORKFLOW in text and calls_auto_merge_deps(text)) or (
             name == AUTO_MERGE_WORKFLOW and has_self_trigger(text))
     return None if calls_auto_merge else no_caller
 
@@ -415,6 +430,15 @@ def head_contexts(pages: Any):
             yield from (rollup.get("contexts") or {}).get("nodes") or []
 
 
+def checked_commit(pages: Any) -> str | None:
+    """The commit the check pages describe (the last commit of the pull request when they were read)."""
+    for page in pages:
+        pr = page["data"]["repository"]["pullRequest"] or {}
+        for commit in (pr.get("commits") or {}).get("nodes") or []:
+            return ((commit or {}).get("commit") or {}).get("oid")
+    return None
+
+
 def auto_merge_check_passed(pages: Any) -> bool:
     """Whether the auto-merge-deps job finished successfully on this head. Measured on four open Renovate
     pull requests (2026-12-19): the job leaves a check run "<caller job> / Auto-merge dependency PRs"
@@ -447,11 +471,12 @@ def utc(stamp: str) -> datetime.datetime:
 def removed_from_queue(pr: dict, now: datetime.datetime | None = None) -> str | None:
     """Why the merge queue's latest removal of this pull request holds it, if it does.
 
-    A removal by a person (reason "manual") holds it for good: this job never enqueues it
-    again, a person enqueues it by hand or closes it. The event carries no head, so after such a
-    removal a newer head that Renovate pushes is left to a person too. Any other removal,
-    whatever the reason, holds until 24 hours after the latest one and then the pull request is
-    tried again; a new head pushed after it waits up to 24 hours.
+    The latest removal decides. A removal by a person (reason "manual") holds the pull request:
+    this job does not enqueue it, a person enqueues it by hand or closes it, and the event carries
+    no head, so a newer head that Renovate pushes is left to a person too. A later removal with
+    another reason (the queue's own, after a person requeued it) ends that hold and counts as
+    any other removal: it holds until 24 hours after it and then the pull request is tried again;
+    a new head pushed after it waits up to 24 hours.
     """
     events = pr["timelineItems"]
     if not events["filteredCount"]:
@@ -509,6 +534,9 @@ def skip_for_reviews(pr: dict) -> str | None:
 def check_verdict(programs: Programs, owner: str, repo: str, number: int, head: str) -> tuple[str | None, str]:
     """(the reason to skip, "") or (None, the summary of the green checks)."""
     pages = read_with_retries(programs.checks_query, {"owner": owner, "repo": repo, "number": number}, paginate=True)
+    checked = checked_commit(pages)
+    if checked != head:
+        return f"the checks describe {(checked or 'no commit')[:7]}, not the head {head[:7]}", ""
     stability = stability_state(pages)
     if stability not in (None, "SUCCESS"):
         return f"{STABILITY_STATUS} is {stability.lower()}", ""
@@ -595,6 +623,8 @@ def read_back(owner: str, repo: str, number: int, head: str, green: str) -> tupl
     """No entry in the answer: ask the pull request, twice more after a pause."""
     for attempt in range(3):
         after = read_pull_request(owner, repo, number)
+        if after and after["headRefOid"] != head:
+            return "skip", f"head moved from {head[:7]} to {after['headRefOid'][:7]} after the enqueue call"
         if after and after["state"] == "MERGED":
             # A queue with nothing ahead can merge the pull request before this read.
             return "enqueue", f"{head[:7]} approved, {green}, merged at once"
