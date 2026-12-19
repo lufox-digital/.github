@@ -53,6 +53,7 @@ import re
 import subprocess
 import sys
 import time
+from typing import Any, NoReturn
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 WORKFLOW = ROOT / ".github/workflows/auto-merge-deps.yml"
@@ -167,37 +168,46 @@ def graphql_errors(output: str) -> list[dict]:
     return [e for e in errors if isinstance(e, dict)] if isinstance(errors, list) else []
 
 
+def call_timeout() -> float:
+    """The timeout of the next call: the usual one, capped at the time left to the deadline."""
+    if DEADLINE is None:
+        return CALL_TIMEOUT_SECONDS
+    remaining = DEADLINE - time.monotonic()
+    if remaining < MINIMUM_REMAINING_SECONDS:
+        raise OutOfTime(f"{remaining:.0f} seconds left before the deadline")
+    return min(CALL_TIMEOUT_SECONDS, remaining)
+
+
+def raise_failure(command: list[str], result: subprocess.CompletedProcess) -> NoReturn:
+    message = f"{command[0]} exited {result.returncode}: {(result.stderr or result.stdout).strip()[:300]}"
+    if WORKFLOWS.search(message):
+        raise Unreadable("the App token lacks the workflows permission, which a pull request that "
+                         "changes .github/workflows needs; grant it to the installation and request it "
+                         "in the mint step: " + message)
+    errors = graphql_errors(result.stdout)
+    if FAULT.search(message) or any(e.get("type") in FAULT_TYPES for e in errors):
+        raise Unreadable(message)
+    # gh prints the whole answer on stdout when GraphQL returned errors. Only type UNPROCESSABLE
+    # or a wording of REFUSAL is this pull request's state, whatever the rest of the text says;
+    # the next run asks again. INTERNAL, NOT_FOUND and untyped errors stay errors.
+    if any(e.get("type") == "UNPROCESSABLE" for e in errors) or REFUSAL.search(message):
+        texts = [e["message"] for e in errors if isinstance(e.get("message"), str)]
+        raise Refused("; ".join(texts) if texts else message.split(": ", 1)[-1].removeprefix("gh: "))
+    raise Unreadable(message)
+
+
 def run(command: list[str], stdin: str | None = None) -> str:
-    timeout = CALL_TIMEOUT_SECONDS
-    if DEADLINE is not None:
-        remaining = DEADLINE - time.monotonic()
-        if remaining < MINIMUM_REMAINING_SECONDS:
-            raise OutOfTime(f"{remaining:.0f} seconds left before the deadline")
-        timeout = min(timeout, remaining)
+    timeout = call_timeout()
     try:
         result = subprocess.run(command, input=stdin, capture_output=True, text=True, timeout=timeout)
     except (subprocess.TimeoutExpired, OSError) as error:
         raise Unreadable(f"{command[0]}: {error}") from error
     if result.returncode != 0:
-        message = f"{command[0]} exited {result.returncode}: {(result.stderr or result.stdout).strip()[:300]}"
-        if WORKFLOWS.search(message):
-            raise Unreadable("the App token lacks the workflows permission, which a pull request that "
-                             "changes .github/workflows needs; grant it to the installation and request it "
-                             "in the mint step: " + message)
-        errors = graphql_errors(result.stdout)
-        if FAULT.search(message) or any(e.get("type") in FAULT_TYPES for e in errors):
-            raise Unreadable(message)
-        # gh prints the whole answer on stdout when GraphQL returned errors. Only type UNPROCESSABLE
-        # or a wording of REFUSAL is this pull request's state, whatever the rest of the text says;
-        # the next run asks again. INTERNAL, NOT_FOUND and untyped errors stay errors.
-        if any(e.get("type") == "UNPROCESSABLE" for e in errors) or REFUSAL.search(message):
-            texts = [e["message"] for e in errors if isinstance(e.get("message"), str)]
-            raise Refused("; ".join(texts) if texts else message.split(": ", 1)[-1].removeprefix("gh: "))
-        raise Unreadable(message)
+        raise_failure(command, result)
     return result.stdout
 
 
-def graphql(query: str, fields: dict[str, object], paginate: bool = False) -> object:
+def graphql(query: str, fields: dict[str, object], paginate: bool = False) -> Any:
     command = ["gh", "api", "graphql"] + (["--paginate", "--slurp"] if paginate else [])
     for key, value in fields.items():
         command += ["-F" if isinstance(value, int) else "-f", f"{key}={value}"]
@@ -214,7 +224,7 @@ def graphql(query: str, fields: dict[str, object], paginate: bool = False) -> ob
     return body
 
 
-def read_with_retries(query: str, fields: dict[str, object], paginate: bool = False) -> object:
+def read_with_retries(query: str, fields: dict[str, object], paginate: bool = False) -> Any:
     """A read that failed three times in a row is unreadable; one that did not is not."""
     for attempt in range(1, READ_ATTEMPTS + 1):
         try:
@@ -230,7 +240,7 @@ def yq(expression: str) -> str:
     return run(["yq", expression, str(WORKFLOW)]).rstrip("\n")
 
 
-def jq(program: str, document: object) -> object:
+def jq(program: str, document: object) -> Any:
     try:
         return json.loads(run(["jq", "-c", program], stdin=json.dumps(document)))
     except json.JSONDecodeError as error:
@@ -269,6 +279,30 @@ class Programs:
         return outcome
 
 
+def is_reusable_definition(document: Any) -> bool:
+    """A workflow whose parsed on: holds only workflow_call defines a reusable workflow and calls nothing."""
+    triggers = document.get("on") if isinstance(document, dict) else None
+    return triggers == "workflow_call" or triggers == ["workflow_call"] or (
+        isinstance(triggers, dict) and set(triggers) == {"workflow_call"})
+
+
+def is_acting_controller_call(node: dict) -> bool:
+    """A step or job that uses the controller without observe-only: true (boolean or string)."""
+    if not CONTROLLER_REF.search(str(node.get("uses", ""))):
+        return False
+    settings = node.get("with")
+    observe = settings.get("observe-only") if isinstance(settings, dict) else None
+    return observe is not True and observe != "true"
+
+
+def walk_for_controller_call(node: Any) -> bool:
+    if isinstance(node, dict):
+        return is_acting_controller_call(node) or any(walk_for_controller_call(v) for v in node.values())
+    if isinstance(node, list):
+        return any(walk_for_controller_call(v) for v in node)
+    return False
+
+
 def calls_controller(text: str) -> bool:
     """Whether a workflow calls dependency-merge-controller (the workflow or its action) in a way that
     approves and enqueues. A call with observe-only: true makes no pull request or queue mutation
@@ -279,25 +313,9 @@ def calls_controller(text: str) -> bool:
         document = json.loads(run(["yq", "-o=json", ".", "-"], stdin=text))
     except json.JSONDecodeError as error:
         raise Unreadable(f"a workflow that names the controller is no JSON after yq: {error}") from error
-
-    triggers = document.get("on") if isinstance(document, dict) else None
-    if triggers == "workflow_call" or triggers == ["workflow_call"] or (
-            isinstance(triggers, dict) and set(triggers) == {"workflow_call"}):
-        return False  # a reusable definition, such as the controller's own workflow, calls nothing
-
-    def walk(node: object) -> bool:
-        if isinstance(node, dict):
-            if CONTROLLER_REF.search(str(node.get("uses", ""))):
-                settings = node.get("with")
-                observe = settings.get("observe-only") if isinstance(settings, dict) else None
-                if observe is not True and observe != "true":
-                    return True
-            return any(walk(value) for value in node.values())
-        if isinstance(node, list):
-            return any(walk(value) for value in node)
-        return False
-
-    return walk(document)
+    if is_reusable_definition(document):
+        return False  # such as the controller's own workflow: it calls nothing
+    return walk_for_controller_call(document)
 
 
 def has_self_trigger(text: str) -> bool:
@@ -314,35 +332,54 @@ def has_self_trigger(text: str) -> bool:
     return triggers == "pull_request_target"
 
 
-def repository_skip_reason(owner: str, repo: str) -> str | None:
-    folder = f"repos/{owner}/{repo}/contents/.github/workflows"
+def workflow_listing(folder: str, owner: str, repo: str) -> list | None:
+    """The entries of the workflows folder, or None when the repository has none."""
     try:
         listing = json.loads(run(["gh", "api", folder]))
     except Unreadable as error:
         if "HTTP 404" in str(error):
-            return f"repository has no workflow calling {AUTO_MERGE_WORKFLOW}"
+            return None
         raise Unreadable(f"could not read the workflows of {owner}/{repo}: {error}") from error
     except json.JSONDecodeError as error:
         raise Unreadable(f"the workflow list of {owner}/{repo} is no JSON: {error}") from error
     if not isinstance(listing, list):
         raise Unreadable(f"the workflow list of {owner}/{repo} is no list")
+    return listing
+
+
+def workflow_file_name(entry: Any) -> str | None:
+    """The name of a .yml or .yaml file entry, None for anything else."""
+    name = entry.get("name", "") if isinstance(entry, dict) else ""
+    if entry.get("type") != "file" or not name.endswith((".yml", ".yaml")):
+        return None
+    return name
+
+
+def read_workflow(folder: str, name: str, owner: str, repo: str) -> str:
+    try:
+        body = json.loads(run(["gh", "api", f"{folder}/{name}"]))
+        return base64.b64decode(body["content"]).decode("utf-8", "replace")
+    except (Unreadable, KeyError, TypeError, ValueError) as error:  # ValueError covers json.JSONDecodeError
+        raise Unreadable(f"could not read {name} of {owner}/{repo}: {error}") from error
+
+
+def repository_skip_reason(owner: str, repo: str) -> str | None:
+    folder = f"repos/{owner}/{repo}/contents/.github/workflows"
+    no_caller = f"repository has no workflow calling {AUTO_MERGE_WORKFLOW}"
+    listing = workflow_listing(folder, owner, repo)
+    if listing is None:
+        return no_caller
     calls_auto_merge = False
     for entry in listing:
-        name = entry.get("name", "") if isinstance(entry, dict) else ""
-        if entry.get("type") != "file" or not name.endswith((".yml", ".yaml")):
+        name = workflow_file_name(entry)
+        if name is None:
             continue
-        try:
-            body = json.loads(run(["gh", "api", f"{folder}/{name}"]))
-            text = base64.b64decode(body["content"]).decode("utf-8", "replace")
-        except (Unreadable, json.JSONDecodeError, KeyError, TypeError, ValueError) as error:
-            raise Unreadable(f"could not read {name} of {owner}/{repo}: {error}") from error
+        text = read_workflow(folder, name, owner, repo)
         if "dependency-merge-controller" in text and calls_controller(text):
             return "repository uses dependency-merge-controller; it enqueues itself"
         calls_auto_merge = calls_auto_merge or bool(AUTO_MERGE_CALL.search(text)) or (
             name == AUTO_MERGE_WORKFLOW and has_self_trigger(text))
-    if not calls_auto_merge:
-        return f"repository has no workflow calling {AUTO_MERGE_WORKFLOW}"
-    return None
+    return None if calls_auto_merge else no_caller
 
 
 def candidates(org: str) -> list[dict]:
@@ -368,31 +405,30 @@ def candidates(org: str) -> list[dict]:
     return found
 
 
-def auto_merge_check_passed(pages: list) -> bool:
+def head_contexts(pages: Any):
+    """The check runs and statuses of the head commit, page by page. A head without any check has
+    statusCheckRollup: null."""
+    for page in pages:
+        pr = page["data"]["repository"]["pullRequest"] or {}
+        for commit in (pr.get("commits") or {}).get("nodes") or []:
+            rollup = ((commit or {}).get("commit") or {}).get("statusCheckRollup") or {}
+            yield from (rollup.get("contexts") or {}).get("nodes") or []
+
+
+def auto_merge_check_passed(pages: Any) -> bool:
     """Whether the auto-merge-deps job finished successfully on this head. Measured on four open Renovate
     pull requests (2026-12-19): the job leaves a check run "<caller job> / Auto-merge dependency PRs"
     on the head commit, not on the base, with conclusion success; CHECKS_SELECT drops it from the count."""
-    for page in pages:
-        pr = page["data"]["repository"]["pullRequest"] or {}
-        for commit in (pr.get("commits") or {}).get("nodes") or []:
-            rollup = ((commit or {}).get("commit") or {}).get("statusCheckRollup") or {}
-            for context in (rollup.get("contexts") or {}).get("nodes") or []:
-                if (context.get("__typename") == "CheckRun" and context.get("status") == "COMPLETED"
-                        and context.get("conclusion") == "SUCCESS"
-                        and (context.get("name") or "").endswith(AUTO_MERGE_CHECK)):
-                    return True
-    return False
+    return any(context.get("__typename") == "CheckRun" and context.get("status") == "COMPLETED"
+               and context.get("conclusion") == "SUCCESS"
+               and (context.get("name") or "").endswith(AUTO_MERGE_CHECK)
+               for context in head_contexts(pages))
 
 
-def stability_state(pages: list) -> str | None:
-    # A head without any check has statusCheckRollup: null.
-    for page in pages:
-        pr = page["data"]["repository"]["pullRequest"] or {}
-        for commit in (pr.get("commits") or {}).get("nodes") or []:
-            rollup = ((commit or {}).get("commit") or {}).get("statusCheckRollup") or {}
-            for context in (rollup.get("contexts") or {}).get("nodes") or []:
-                if context.get("__typename") == "StatusContext" and context.get("context") == STABILITY_STATUS:
-                    return context.get("state")
+def stability_state(pages: Any) -> str | None:
+    for context in head_contexts(pages):
+        if context.get("__typename") == "StatusContext" and context.get("context") == STABILITY_STATUS:
+            return context.get("state")
     return None
 
 
@@ -439,60 +475,145 @@ def read_pull_request(owner: str, repo: str, number: int) -> dict | None:
     return ((answer.get("data") or {}).get("repository") or {}).get("pullRequest")
 
 
-def judge(programs: Programs, owner: str, repo: str, number: int, pr: dict) -> tuple[str, str, dict | None]:
-    """The eligibility decision for one read of a pull request, used for the first read and again
-    for the read just before the enqueue. Returns ("skip", reason, None), or ("ready", the
-    summary of the green checks, the hold-label state)."""
+def skip_for_state(pr: dict) -> str | None:
+    """The reasons that lie in the pull request's own state, before any label or review is read."""
     if pr["state"] != "OPEN":
-        return "skip", f"not open ({pr['state'].lower()})", None
+        return f"not open ({pr['state'].lower()})"
     if (pr["author"] or {}).get("login", "").removesuffix("[bot]") != AUTHOR:
-        return "skip", "not a Renovate pull request", None
+        return "not a Renovate pull request"
     if pr["isDraft"]:
-        return "skip", "draft", None
+        return "draft"
     if not pr["isMergeQueueEnabled"]:
-        return "skip", f"base branch {pr['baseRefName']} has no merge queue", None
+        return f"base branch {pr['baseRefName']} has no merge queue"
     if pr["isInMergeQueue"]:
-        return "skip", "already in the merge queue", None
+        return "already in the merge queue"
+    return None
 
-    state = jq(programs.hold_select, {"labels": pr["labels"]["nodes"], "autoMergeRequest": pr["autoMergeRequest"]})
-    if state["hold"]:
-        return "skip", "hold label " + ", ".join(state["hold"]), None
 
+def skip_for_reviews(pr: dict) -> str | None:
     if pr["reviewDecision"] == "CHANGES_REQUESTED":
-        return "skip", "changes requested", None
+        return "changes requested"
     asking = [r["author"]["login"] for r in pr["latestReviews"]["nodes"]
               if r["state"] == "CHANGES_REQUESTED" and r.get("author")]
     if asking:
-        return "skip", "changes requested by " + ", ".join(asking), None
-
+        return "changes requested by " + ", ".join(asking)
     head = pr["headRefOid"]
     approvals = [r for r in pr["reviews"]["nodes"]
                  if (r["author"] or {}).get("login", "").removesuffix("[bot]") == APPROVER
                  and (r["commit"] or {}).get("oid") == head]
     if not approvals:
-        return "skip", f"no approval of {head[:7]} by {APPROVER}", None
+        return f"no approval of {head[:7]} by {APPROVER}"
+    return None
+
+
+def check_verdict(programs: Programs, owner: str, repo: str, number: int, head: str) -> tuple[str | None, str]:
+    """(the reason to skip, "") or (None, the summary of the green checks)."""
+    pages = read_with_retries(programs.checks_query, {"owner": owner, "repo": repo, "number": number}, paginate=True)
+    stability = stability_state(pages)
+    if stability not in (None, "SUCCESS"):
+        return f"{STABILITY_STATUS} is {stability.lower()}", ""
+    summary = jq(programs.checks_select, pages)
+    if summary["failed"]:
+        return "failed: " + ", ".join(summary["failed"]), ""
+    if summary["cancelled"]:
+        return "cancelled without a replacement: " + ", ".join(summary["cancelled"]), ""
+    if summary["total"] == 0:  # the job's own check run is not counted in total
+        return "no checks reported yet", ""
+    if summary["pending"]:
+        return f"{len(summary['pending'])} check(s) pending", ""
+    if not auto_merge_check_passed(pages):
+        return f"no successful {AUTO_MERGE_CHECK} check run on {head[:7]}", ""
+    return None, f"{summary['total']} checks green, " + (
+        f"{STABILITY_STATUS} passed" if stability else f"no {STABILITY_STATUS} status")
+
+
+def judge(programs: Programs, owner: str, repo: str, number: int, pr: dict) -> tuple[str, str, Any]:
+    """The eligibility decision for one read of a pull request, used for the first read and again
+    for the read just before the enqueue. Returns ("skip", reason, None), or ("ready", the
+    summary of the green checks, the hold-label state)."""
+    reason = skip_for_state(pr)
+    if reason:
+        return "skip", reason, None
+
+    state = jq(programs.hold_select, {"labels": pr["labels"]["nodes"], "autoMergeRequest": pr["autoMergeRequest"]})
+    if state["hold"]:
+        return "skip", "hold label " + ", ".join(state["hold"]), None
+
+    reason = skip_for_reviews(pr)
+    if reason:
+        return "skip", reason, None
     removal = removed_from_queue(pr)
     if removal:
         return "skip", removal, None
 
-    pages = read_with_retries(programs.checks_query, {"owner": owner, "repo": repo, "number": number}, paginate=True)
-    stability = stability_state(pages)
-    if stability not in (None, "SUCCESS"):
-        return "skip", f"{STABILITY_STATUS} is {stability.lower()}", None
-    summary = jq(programs.checks_select, pages)
-    if summary["failed"]:
-        return "skip", "failed: " + ", ".join(summary["failed"]), None
-    if summary["cancelled"]:
-        return "skip", "cancelled without a replacement: " + ", ".join(summary["cancelled"]), None
-    if summary["total"] == 0:  # the job's own check run is not counted in total
-        return "skip", "no checks reported yet", None
-    if summary["pending"]:
-        return "skip", f"{len(summary['pending'])} check(s) pending", None
-    if not auto_merge_check_passed(pages):
-        return "skip", f"no successful {AUTO_MERGE_CHECK} check run on {head[:7]}", None
-    green = f"{summary['total']} checks green, " + (
-        f"{STABILITY_STATUS} passed" if stability else f"no {STABILITY_STATUS} status")
+    reason, green = check_verdict(programs, owner, repo, number, pr["headRefOid"])
+    if reason:
+        return "skip", reason, None
     return "ready", green, state
+
+
+def recheck_before_enqueue(programs: Programs, owner: str, repo: str, number: int, pr: dict,
+                           state: Any) -> tuple[str, str] | None:
+    """Read once more right before the enqueue and decide again with the same function: whatever
+    changed since the first read (a label, a push, a request armed, a close, a draft, a queue
+    entry, a check) counts, and the later decision is the one that holds. None: go on."""
+    again = read_pull_request(owner, repo, number)
+    if not again:
+        return "error", "the pull request could not be read again before the enqueue"
+    verdict, detail, _ = judge(programs, owner, repo, number, again)
+    if verdict == "skip":
+        return "skip", f"{detail}; the first read said it was eligible, the decision changed while it was checked"
+    if again["autoMergeRequest"] is not None:
+        if state["armed"]:
+            return "error", "an armed auto-merge request could not be cleared"
+        return "skip", "an auto-merge request was armed while it was checked"
+    if again["headRefOid"] != pr["headRefOid"]:
+        return "skip", "the branch moved while it was checked"
+    return None
+
+
+def enqueue_failed(owner: str, repo: str, number: int, head: str, green: str, error: Unreadable) -> tuple[str, str]:
+    # A push between the read and the enqueue is refused for the stale expectedHeadOid, in
+    # wording nobody has recorded: ask the pull request instead of the message.
+    try:
+        moved = read_pull_request(owner, repo, number)
+    except Unreadable:
+        moved = None
+    if moved and moved["headRefOid"] != head:
+        return "skip", f"head moved from {head[:7]} to {moved['headRefOid'][:7]} while it was enqueued"
+    if moved and moved["headRefOid"] == head and (moved["isInMergeQueue"] or moved["state"] == "MERGED"):
+        # The entry was made and only the answer was lost.
+        return "enqueue", f"{head[:7]} approved, {green}" + (", merged at once" if moved["state"] == "MERGED" else "")
+    if isinstance(error, Refused):
+        # GitHub refusing the entry (conflict, missing review) is the pull
+        # request's state, not a fault of this run; the next run asks again.
+        return "skip", f"enqueue refused: {str(error)[:200]}"
+    return "error", f"enqueue failed: {error}"
+
+
+def read_back(owner: str, repo: str, number: int, head: str, green: str) -> tuple[str, str]:
+    """No entry in the answer: ask the pull request, twice more after a pause."""
+    for attempt in range(3):
+        after = read_pull_request(owner, repo, number)
+        if after and after["state"] == "MERGED":
+            # A queue with nothing ahead can merge the pull request before this read.
+            return "enqueue", f"{head[:7]} approved, {green}, merged at once"
+        if after and after["isInMergeQueue"]:
+            return "enqueue", f"{head[:7]} approved, {green}"
+        if attempt < 2:
+            time.sleep(RETRY_PAUSE_SECONDS)
+    if not after:
+        return "error", "the enqueue call succeeded but the pull request could not be read back"
+    return "error", "the enqueue call succeeded but the pull request is not in the queue"
+
+
+def after_enqueue(answer: Any, owner: str, repo: str, number: int, head: str, green: str) -> tuple[str, str]:
+    # The entry the mutation returned is the proof; the read-back may lag behind it.
+    entry = (((answer.get("data") or {}).get("enqueuePullRequest") or {}).get("mergeQueueEntry") or {})
+    if entry.get("id"):
+        position = f", queue position {entry['position']}" if entry.get("position") is not None else ""
+        return "enqueue", f"{head[:7]} approved, {green}{position}"
+    return read_back(owner, repo, number, head, green)
 
 
 def evaluate(programs: Programs, owner: str, repo: str, number: int, dry_run: bool) -> tuple[str, str]:
@@ -513,66 +634,55 @@ def evaluate(programs: Programs, owner: str, repo: str, number: int, dry_run: bo
 
     if state["armed"]:
         graphql(DISABLE_AUTO_MUTATION, {"id": pr["id"]})
-    # Read once more right before the enqueue and decide again with the same function: whatever
-    # changed since the first read (a label, a push, a request armed, a close, a draft, a queue
-    # entry, a check) counts, and the later decision is the one that holds.
-    again = read_pull_request(owner, repo, number)
-    if not again:
-        return "error", "the pull request could not be read again before the enqueue"
-    verdict, detail, _ = judge(programs, owner, repo, number, again)
-    if verdict == "skip":
-        return "skip", f"{detail}; the first read said it was eligible, the decision changed while it was checked"
-    if again["autoMergeRequest"] is not None:
-        if state["armed"]:
-            return "error", "an armed auto-merge request could not be cleared"
-        return "skip", "an auto-merge request was armed while it was checked"
-    if again["headRefOid"] != head:
-        return "skip", "the branch moved while it was checked"
+    stop = recheck_before_enqueue(programs, owner, repo, number, pr, state)
+    if stop:
+        return stop
     try:
         answer = graphql(ENQUEUE_MUTATION, {"id": pr["id"], "oid": head})
     except Unreadable as error:
-        # A push between the read and the enqueue is refused for the stale expectedHeadOid, in
-        # wording nobody has recorded: ask the pull request instead of the message.
-        try:
-            moved = read_pull_request(owner, repo, number)
-        except Unreadable:
-            moved = None
-        if moved and moved["headRefOid"] != head:
-            return "skip", f"head moved from {head[:7]} to {moved['headRefOid'][:7]} while it was enqueued"
-        if moved and moved["headRefOid"] == head and (moved["isInMergeQueue"] or moved["state"] == "MERGED"):
-            # The entry was made and only the answer was lost.
-            return "enqueue", f"{head[:7]} approved, {green}" + (", merged at once" if moved["state"] == "MERGED" else "")
-        if isinstance(error, Refused):
-            # GitHub refusing the entry (conflict, missing review) is the pull
-            # request's state, not a fault of this run; the next run asks again.
-            return "skip", f"enqueue refused: {str(error)[:200]}"
-        return "error", f"enqueue failed: {error}"
-    # The entry the mutation returned is the proof; the read-back may lag behind it.
-    entry = (((answer.get("data") or {}).get("enqueuePullRequest") or {}).get("mergeQueueEntry") or {})
-    if entry.get("id"):
-        position = f", queue position {entry['position']}" if entry.get("position") is not None else ""
-        return "enqueue", f"{head[:7]} approved, {green}{position}"
-    # No entry in the answer: ask the pull request, twice more after a pause.
-    for attempt in range(3):
-        after = read_pull_request(owner, repo, number)
-        if after and after["state"] == "MERGED":
-            # A queue with nothing ahead can merge the pull request before this read.
-            return "enqueue", f"{head[:7]} approved, {green}, merged at once"
-        if after and after["isInMergeQueue"]:
-            return "enqueue", f"{head[:7]} approved, {green}"
-        if attempt < 2:
-            time.sleep(RETRY_PAUSE_SECONDS)
-    if not after:
-        return "error", "the enqueue call succeeded but the pull request could not be read back"
-    return "error", "the enqueue call succeeded but the pull request is not in the queue"
+        return enqueue_failed(owner, repo, number, head, green, error)
+    return after_enqueue(answer, owner, repo, number, head, green)
 
 
-def main(argv: list[str]) -> int:
+def parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--org", default=os.environ.get("CENTRAL_QUEUE_ORG", ""))
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--max-minutes", type=float, default=float(os.environ.get("CENTRAL_QUEUE_MAX_MINUTES", "15")))
-    args = parser.parse_args(argv)
+    return parser.parse_args(argv)
+
+
+def rotated(found: list[dict]) -> tuple[list[dict], int, str]:
+    """The pull requests in alphabetical order, rotated by the run number; the start index and the run number."""
+    ordered = sorted(found, key=lambda n: (n["repository"]["nameWithOwner"], n["number"]))
+    run_number = os.environ.get("GITHUB_RUN_NUMBER", "")
+    start = (int(run_number) % len(ordered)) if run_number.isdigit() and ordered else 0
+    return ordered[start:] + ordered[:start], start, run_number
+
+
+def decide(programs: Programs, node: dict, dry_run: bool) -> tuple[str, str]:
+    if not node["isMergeQueueEnabled"]:
+        return "skip", f"base branch {node['baseRefName']} has no merge queue"
+    owner, repo = node["repository"]["nameWithOwner"].split("/", 1)
+    try:
+        return evaluate(programs, owner, repo, node["number"], dry_run)
+    except OutOfTime:
+        raise
+    except Unreadable as error:
+        return "error", f"unreadable: {error}"
+    except Exception as error:  # noqa: BLE001 - one pull request must not end the run for the rest
+        return "error", f"unexpected {type(error).__name__}: {error}"
+
+
+def finish(counts: dict[str, int], unfinished: int, max_minutes: float) -> int:
+    print("Summary: " + (", ".join(f"{n} {d}" for d, n in sorted(counts.items())) or "nothing to do"))
+    if unfinished:
+        print(f"::warning::The run ran out of time ({max_minutes:g} minutes, the last 30 seconds kept free); {unfinished} pull request(s) wait for the next run.")
+    return 1 if counts.get("error") or unfinished else 0
+
+
+def main(argv: list[str]) -> int:
+    args = parse_args(argv)
     if not args.org:
         print("::error::No organisation: pass --org or set CENTRAL_QUEUE_ORG.")
         return 1
@@ -591,36 +701,20 @@ def main(argv: list[str]) -> int:
     print(f"{len(found)} open Renovate pull request(s) in {args.org}" + (" (dry run)" if args.dry_run else ""))
 
     # A deadline cut drops the tail of the order, so the start moves with every run.
-    ordered = sorted(found, key=lambda n: (n["repository"]["nameWithOwner"], n["number"]))
-    run_number = os.environ.get("GITHUB_RUN_NUMBER", "")
-    start = (int(run_number) % len(ordered)) if run_number.isdigit() and ordered else 0
-    ordered = ordered[start:] + ordered[:start]
+    ordered, start, run_number = rotated(found)
     print(f"Starting at index {start} of {len(ordered)}" + (f" (run {run_number})" if run_number else ""))
 
     counts: dict[str, int] = {}
     unfinished = 0
     for index, node in enumerate(ordered):
-        name = f"{node['repository']['nameWithOwner']}#{node['number']}"
-        if not node["isMergeQueueEnabled"]:
-            decision, reason = "skip", f"base branch {node['baseRefName']} has no merge queue"
-        else:
-            owner, repo = node["repository"]["nameWithOwner"].split("/", 1)
-            try:
-                decision, reason = evaluate(programs, owner, repo, node["number"], args.dry_run)
-            except OutOfTime:
-                unfinished = len(ordered) - index
-                break
-            except Unreadable as error:
-                decision, reason = "error", f"unreadable: {error}"
-            except Exception as error:  # noqa: BLE001 - one pull request must not end the run for the rest
-                decision, reason = "error", f"unexpected {type(error).__name__}: {error}"
+        try:
+            decision, reason = decide(programs, node, args.dry_run)
+        except OutOfTime:
+            unfinished = len(ordered) - index
+            break
         counts[decision] = counts.get(decision, 0) + 1
-        print(f"{'::warning::' if decision == 'error' else ''}{name}: {decision} - {reason}")
-
-    print("Summary: " + (", ".join(f"{n} {d}" for d, n in sorted(counts.items())) or "nothing to do"))
-    if unfinished:
-        print(f"::warning::The run ran out of time ({args.max_minutes:g} minutes, the last 30 seconds kept free); {unfinished} pull request(s) wait for the next run.")
-    return 1 if counts.get("error") or unfinished else 0
+        print(f"{'::warning::' if decision == 'error' else ''}{node['repository']['nameWithOwner']}#{node['number']}: {decision} - {reason}")
+    return finish(counts, unfinished, args.max_minutes)
 
 
 if __name__ == "__main__":
