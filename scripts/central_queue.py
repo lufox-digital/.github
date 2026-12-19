@@ -579,17 +579,11 @@ def main(argv: list[str]) -> int:
     try:
         programs = Programs()
         found = candidates(args.org)
-        # The repository-level decision comes before any read of a pull request; it is cached.
-        for owner_repo in sorted({n["repository"]["nameWithOwner"] for n in found if n["isMergeQueueEnabled"]}):
-            try:
-                programs.repository_skip(*owner_repo.split("/", 1))
-            except Unreadable:
-                pass  # kept in the cache and reported for each of its pull requests below
     except Unreadable as error:
         print(f"::error::Could not list the open Renovate pull requests: {error}")
         return 1
     except OutOfTime as error:
-        print(f"::warning::The run ran out of time before it listed anything ({error}); the next run starts again.")
+        print(f"::warning::The run ran out of time before the search finished ({error}); the next run starts again.")
         return 1
     print(f"{len(found)} open Renovate pull request(s) in {args.org}" + (" (dry run)" if args.dry_run else ""))
 

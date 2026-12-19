@@ -226,6 +226,7 @@ def run_script(scn, *args, env=None):
         (tmp / "scenario.json").write_text(json.dumps(scn))
         environment = {**os.environ, "PATH": f"{tmp / 'bin'}:{os.environ['PATH']}", "STUB_DIR": str(tmp),
                        "CENTRAL_QUEUE_ORG": ORG, "CENTRAL_QUEUE_RETRY_PAUSE": "0", "PYTHONDONTWRITEBYTECODE": "1",
+                       "GITHUB_RUN_NUMBER": "",  # the runner's own number would rotate the order
                        **(env or {})}
         result = subprocess.run(["python3", "-I", str(SCRIPT), *args], env=environment,
                                 capture_output=True, text=True)
@@ -363,17 +364,20 @@ class DecisionTest(unittest.TestCase):
                 self.assertEqual(code, 0, output)
                 self.assertEqual("repository uses dependency-merge-controller" in output, skipped, output)
 
-    def test_the_repository_decision_comes_before_any_pull_request_read_and_the_start_rotates(self):
+    def test_the_start_rotates_and_the_repository_decision_follows_the_rotated_order(self):
         search = search_pages(candidate(1), candidate(2), candidate(3), candidate(4, repo="other"))
         code, output, calls = run_script(scenario(search=search), "--dry-run", env={"GITHUB_RUN_NUMBER": "6"})
         self.assertEqual(code, 0, output)
-        kinds_seen = kinds(calls)
-        self.assertLess(max(i for i, k in enumerate(kinds_seen) if k == "workflows"),
-                        min(i for i, k in enumerate(kinds_seen) if k == "read"), kinds_seen)
         # sorted: example#1, example#2, example#3, other#4; run 6 of 4 starts at index 2
         self.assertIn("Starting at index 2 of 4 (run 6)", output)
         order = [line.split(":")[0] for line in output.splitlines() if ": would enqueue" in line]
         self.assertEqual(order, [f"{ORG}/example#3", f"{ORG}/other#4", f"{ORG}/example#1", f"{ORG}/example#2"])
+        # The repository decision is made when its first pull request comes up, so it follows the
+        # rotated order: run 3 starts at other#4, and that repository's workflows are read first.
+        code, output, calls = run_script(scenario(search=search), "--dry-run", env={"GITHUB_RUN_NUMBER": "3"})
+        workflow_reads = [c["path"] for c in calls if c["kind"] == "workflows"]
+        self.assertIn("/other/", workflow_reads[0], workflow_reads)
+        self.assertEqual(len({p.split("/")[2] for p in workflow_reads}), 2, workflow_reads)
         # without a run number the order is the sorted one
         code, output, calls = run_script(scenario(search=search), "--dry-run", env={"GITHUB_RUN_NUMBER": ""})
         self.assertIn("Starting at index 0 of 4", output)
@@ -417,6 +421,7 @@ class DecisionTest(unittest.TestCase):
             self.assertEqual(len(seen), before, "a call was started with under 30 seconds left")
 
     def test_a_pull_request_that_runs_out_of_time_mid_decision_ends_the_run_with_unfinished(self):
+        import unittest.mock
         module = self.load_module()
         search = search_pages(candidate(1), candidate(2), candidate(3))
         calls = []
@@ -432,7 +437,7 @@ class DecisionTest(unittest.TestCase):
         module.evaluate = evaluate
         import contextlib, io
         out = io.StringIO()
-        with contextlib.redirect_stdout(out):
+        with contextlib.redirect_stdout(out), unittest.mock.patch.dict(os.environ, {"GITHUB_RUN_NUMBER": ""}):
             code = module.main(["--org", ORG, "--dry-run"])
         self.assertEqual(code, 1)
         self.assertEqual(calls, [1, 2])
