@@ -31,7 +31,7 @@ import json, os, pathlib, sys
 d = pathlib.Path(os.environ["STUB_DIR"])
 args = sys.argv[1:]
 scenario = json.loads((d / "scenario.json").read_text())
-query = next(a[len("query="):] for a in args if a.startswith("query="))
+query = next((a[len("query="):] for a in args if a.startswith("query=")), "")
 fields = {a.split("=", 1)[0]: a.split("=", 1)[1] for a in args if "=" in a and not a.startswith("query=")}
 
 
@@ -52,6 +52,23 @@ def fail(message, code=1):
     sys.exit(code)
 
 
+if args[0] == "api" and "/contents/.github/workflows" in args[1]:
+    repo_name = args[1].split("/")[2]
+    log("workflows", path=args[1])
+    files = scenario.get("workflows_by_repo", {}).get(repo_name, scenario["workflows"])
+    broken = scenario.get("workflows_fail")
+    if broken == "missing":
+        fail("gh: Not Found (HTTP 404)")
+    if args[1].endswith("/workflows"):
+        if broken == "list":
+            fail("gh: Server Error (HTTP 500)")
+        print(json.dumps([{"name": n, "type": "file"} for n in files]))
+    else:
+        if broken == "file":
+            fail("gh: Server Error (HTTP 500)")
+        import base64
+        print(json.dumps({"content": base64.b64encode(files[args[1].rsplit("/", 1)[1]].encode()).decode()}))
+    sys.exit(0)
 assert args[:2] == ["api", "graphql"], args
 if "search(" in query:
     assert "--paginate" in args and "--slurp" in args, args
@@ -180,10 +197,20 @@ def search_pages(*nodes, per_page=50):
 
 
 GREEN = load("t3x-nr-vault-478")
+CALLER = """name: Auto-merge
+on: pull_request_target
+jobs:
+  auto-merge:
+    uses: lufox-digital/.github/.github/workflows/auto-merge-deps.yml@main
+"""
+CONTROLLER = """jobs:
+  evaluate:
+    uses: lufox-digital/.github/.github/workflows/dependency-merge-controller.yml@main
+"""
 
 
 def scenario(**kw):
-    base = {"search": search_pages(candidate()), "pr": pull_request(), "checks": GREEN}
+    base = {"search": search_pages(candidate()), "pr": pull_request(), "checks": GREEN, "workflows": {"auto-merge.yml": CALLER}}
     base.update(kw)
     return base
 
@@ -264,6 +291,77 @@ class DecisionTest(unittest.TestCase):
 
     def test_a_queued_pull_request_is_left_alone(self):
         self.assert_skipped(scenario(pr=pull_request(isInMergeQueue=True)), "already in the merge queue")
+
+    def test_a_repository_that_uses_the_dependency_merge_controller_is_left_to_it(self):
+        for name, files in (
+                ("the controller workflow beside the caller", {"auto-merge.yml": CALLER, "controller.yml": CONTROLLER}),
+                ("the controller alone", {"controller.yml": CONTROLLER}),
+                ("its action called directly", {"auto-merge.yml": CALLER, "x.yaml": "steps:\n  - uses: lufox-digital/.github/.github/actions/dependency-merge-controller@main\n"})):
+            with self.subTest(name):
+                code, output, calls = run_script(scenario(workflows=files))
+                self.assertEqual(code, 0, output)
+                self.assertIn(f"{ORG}/example#1: skip - repository uses dependency-merge-controller; it enqueues itself", output)
+                self.assertEqual(changes(calls), [], output)
+
+    def test_a_repository_without_a_caller_of_auto_merge_deps_is_skipped(self):
+        for name, files in (
+                ("no workflows with a call", {"ci.yml": "jobs:\n  t:\n    uses: lufox-digital/.github/.github/workflows/node-ci.yml@main\n"}),
+                ("only a comment mentioning it", {"a.yml": "# uses: lufox-digital/.github/.github/workflows/auto-merge-deps.yml@main\njobs: {}\n"}),
+                ("no workflow files", {})):
+            with self.subTest(name):
+                code, output, calls = run_script(scenario(workflows=files))
+                self.assertEqual(code, 0, output)
+                self.assertIn(f"{ORG}/example#1: skip - repository has no workflow calling auto-merge-deps.yml", output)
+                self.assertEqual(changes(calls), [], output)
+        code, output, calls = run_script(scenario(workflows_fail="missing"))
+        self.assertEqual(code, 0, output)
+        self.assertIn("skip - repository has no workflow calling auto-merge-deps.yml", output)
+
+    def test_a_failed_workflow_read_is_an_error_for_each_pull_request_of_the_repository(self):
+        for broken in ("list", "file"):
+            with self.subTest(broken):
+                search = search_pages(candidate(1), candidate(2), candidate(3, repo="other"))
+                code, output, calls = run_script(scenario(search=search, workflows_fail=broken,
+                                                          pr_by_number={"3": pull_request()}))
+                self.assertEqual(code, 1, output)
+                self.assertIn("example#1: error - unreadable: could not read the workflows of", output) if broken == "list" \
+                    else self.assertIn("example#1: error - unreadable: could not read auto-merge.yml of", output)
+                self.assertIn("example#2: error - ", output)
+                self.assertEqual(changes(calls), [], output)
+
+    def test_the_workflows_of_a_repository_are_read_once_per_run(self):
+        search = search_pages(candidate(1), candidate(2), candidate(3))
+        code, output, calls = run_script(scenario(search=search), "--dry-run")
+        self.assertEqual(code, 0, output)
+        self.assertEqual(len([c for c in calls if c["kind"] == "workflows"]), 2, output)
+
+    def test_the_auto_merge_deps_job_must_have_succeeded_on_the_head(self):
+        def without(pages, keep):
+            pages = copy.deepcopy(pages)
+            for page in pages:
+                for commit in page["data"]["repository"]["pullRequest"]["commits"]["nodes"]:
+                    nodes = commit["commit"]["statusCheckRollup"]["contexts"]["nodes"]
+                    nodes[:] = [n for n in nodes if not (n.get("name") or "").endswith("Auto-merge dependency PRs")
+                                or keep(n)]
+            return pages
+        def other_state(status, conclusion):
+            def keep(node):
+                node["status"], node["conclusion"] = status, conclusion
+                return True
+            return keep
+        for name, pages in (
+                ("no such check run", without(GREEN, lambda n: False)),
+                ("it skipped", without(GREEN, other_state("COMPLETED", "SKIPPED"))),
+                ("it failed", without(GREEN, other_state("COMPLETED", "FAILURE"))),
+                ("it is still running", without(GREEN, other_state("IN_PROGRESS", None)))):
+            with self.subTest(name):
+                code, output, calls = run_script(scenario(checks=pages))
+                self.assertEqual(code, 0, output)
+                self.assertIn("skip - ", output)
+                self.assertEqual(changes(calls), [], output)
+        # the recorded green list carries the job's check run and is enqueued
+        code, output, calls = run_script(scenario())
+        self.assertEqual(changes(calls), ["enqueue"], output)
 
     def test_each_hold_label_stops_it(self):
         for label in ("deps-no-automerge", "deps-major"):

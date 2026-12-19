@@ -44,6 +44,7 @@ that list are failures.
 from __future__ import annotations
 
 import argparse
+import base64
 import datetime
 import json
 import os
@@ -86,6 +87,11 @@ SEARCH_LIMIT = 1000
 # FAULT's wordings stay as the second net.
 FAULT_TYPES = {"FORBIDDEN", "INSUFFICIENT_SCOPES", "RATE_LIMITED", "RATE_LIMIT", "UNAUTHORIZED",
                "SERVICE_UNAVAILABLE", "MAX_NODE_LIMIT_EXCEEDED", "TIMEOUT"}
+AUTO_MERGE_WORKFLOW = "auto-merge-deps.yml"
+# A `uses:` line, not a comment, that calls the shared workflow (or, for the controller, its action).
+AUTO_MERGE_CALL = re.compile(r"^\s*(?:-\s*)?uses:\s*\S*/auto-merge-deps\.yml@", re.M)
+CONTROLLER_CALL = re.compile(r"^\s*(?:-\s*)?uses:\s*\S*/dependency-merge-controller(?:\.yml)?@", re.M)
+AUTO_MERGE_CHECK = "Auto-merge dependency PRs"
 CALL_TIMEOUT_SECONDS = 90
 READ_ATTEMPTS = 3
 RETRY_PAUSE_SECONDS = float(os.environ.get("CENTRAL_QUEUE_RETRY_PAUSE", "5"))
@@ -226,6 +232,56 @@ class Programs:
         if not (self.checks_query and self.checks_select and self.hold_select) or "null" in (
                 self.checks_query, self.checks_select, self.hold_select):
             raise Unreadable(f"{WORKFLOW.name} no longer carries CHECKS_QUERY, CHECKS_SELECT and HOLD_SELECT")
+        self.repositories: dict[tuple[str, str], str | Unreadable | None] = {}
+
+    def repository_skip(self, owner: str, repo: str) -> str | None:
+        """Why this repository's pull requests are not this job's business, read once per run.
+
+        The job acts only where auto-merge-deps.yml is the active path: some workflow of the default
+        branch calls it, and none calls dependency-merge-controller, whose prepare phase approves
+        as github-actions too and which enqueues itself. A failed read is an error for each pull
+        request of the repository.
+        """
+        key = (owner, repo)
+        if key not in self.repositories:
+            try:
+                self.repositories[key] = repository_skip_reason(owner, repo)
+            except Unreadable as error:
+                self.repositories[key] = error
+        outcome = self.repositories[key]
+        if isinstance(outcome, Unreadable):
+            raise outcome
+        return outcome
+
+
+def repository_skip_reason(owner: str, repo: str) -> str | None:
+    folder = f"repos/{owner}/{repo}/contents/.github/workflows"
+    try:
+        listing = json.loads(run(["gh", "api", folder]))
+    except Unreadable as error:
+        if "HTTP 404" in str(error):
+            return f"repository has no workflow calling {AUTO_MERGE_WORKFLOW}"
+        raise Unreadable(f"could not read the workflows of {owner}/{repo}: {error}") from error
+    except json.JSONDecodeError as error:
+        raise Unreadable(f"the workflow list of {owner}/{repo} is no JSON: {error}") from error
+    if not isinstance(listing, list):
+        raise Unreadable(f"the workflow list of {owner}/{repo} is no list")
+    calls_auto_merge = False
+    for entry in listing:
+        name = entry.get("name", "") if isinstance(entry, dict) else ""
+        if entry.get("type") != "file" or not name.endswith((".yml", ".yaml")):
+            continue
+        try:
+            body = json.loads(run(["gh", "api", f"{folder}/{name}"]))
+            text = base64.b64decode(body["content"]).decode("utf-8", "replace")
+        except (Unreadable, json.JSONDecodeError, KeyError, TypeError, ValueError) as error:
+            raise Unreadable(f"could not read {name} of {owner}/{repo}: {error}") from error
+        if CONTROLLER_CALL.search(text):
+            return "repository uses dependency-merge-controller; it enqueues itself"
+        calls_auto_merge = calls_auto_merge or bool(AUTO_MERGE_CALL.search(text))
+    if not calls_auto_merge:
+        return f"repository has no workflow calling {AUTO_MERGE_WORKFLOW}"
+    return None
 
 
 def candidates(org: str) -> list[dict]:
@@ -249,6 +305,22 @@ def candidates(org: str) -> list[dict]:
         print(f"::warning::The search counted {first} pull requests on its first page and {last} on its "
               f"last and returned {len(found)}; the pull requests it missed wait for the next run.")
     return found
+
+
+def auto_merge_check_passed(pages: list) -> bool:
+    """Whether the auto-merge-deps job finished successfully on this head. Measured on four open Renovate
+    pull requests (2026-12-19): the job leaves a check run "<caller job> / Auto-merge dependency PRs"
+    on the head commit, not on the base, with conclusion success; CHECKS_SELECT drops it from the count."""
+    for page in pages:
+        pr = page["data"]["repository"]["pullRequest"] or {}
+        for commit in (pr.get("commits") or {}).get("nodes") or []:
+            rollup = ((commit or {}).get("commit") or {}).get("statusCheckRollup") or {}
+            for context in (rollup.get("contexts") or {}).get("nodes") or []:
+                if (context.get("__typename") == "CheckRun" and context.get("status") == "COMPLETED"
+                        and context.get("conclusion") == "SUCCESS"
+                        and (context.get("name") or "").endswith(AUTO_MERGE_CHECK)):
+                    return True
+    return False
 
 
 def stability_state(pages: list) -> str | None:
@@ -355,6 +427,8 @@ def judge(programs: Programs, owner: str, repo: str, number: int, pr: dict) -> t
         return "skip", "no checks reported yet", None
     if summary["pending"]:
         return "skip", f"{len(summary['pending'])} check(s) pending", None
+    if not auto_merge_check_passed(pages):
+        return "skip", f"no successful {AUTO_MERGE_CHECK} check run on {head[:7]}", None
     green = f"{summary['total']} checks green, " + (
         f"{STABILITY_STATUS} passed" if stability else f"no {STABILITY_STATUS} status")
     return "ready", green, state
@@ -365,6 +439,9 @@ def evaluate(programs: Programs, owner: str, repo: str, number: int, dry_run: bo
     pr = read_pull_request(owner, repo, number)
     if not pr:
         return "skip", "the pull request is gone"
+    why_not_here = programs.repository_skip(owner, repo)
+    if why_not_here:
+        return "skip", why_not_here
     verdict, green, state = judge(programs, owner, repo, number, pr)
     if verdict == "skip":
         return "skip", green
