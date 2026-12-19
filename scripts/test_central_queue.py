@@ -296,12 +296,50 @@ class DecisionTest(unittest.TestCase):
         for name, files in (
                 ("the controller workflow beside the caller", {"auto-merge.yml": CALLER, "controller.yml": CONTROLLER}),
                 ("the controller alone", {"controller.yml": CONTROLLER}),
-                ("its action called directly", {"auto-merge.yml": CALLER, "x.yaml": "steps:\n  - uses: lufox-digital/.github/.github/actions/dependency-merge-controller@main\n"})):
+                ("its action called directly", {"auto-merge.yml": CALLER, "x.yaml": "jobs:\n  j:\n    steps:\n      - uses: lufox-digital/.github/.github/actions/dependency-merge-controller@main\n        with:\n          observe-only: false\n"})):
             with self.subTest(name):
                 code, output, calls = run_script(scenario(workflows=files))
                 self.assertEqual(code, 0, output)
                 self.assertIn(f"{ORG}/example#1: skip - repository uses dependency-merge-controller; it enqueues itself", output)
                 self.assertEqual(changes(calls), [], output)
+
+    def test_a_controller_call_counts_unless_it_only_observes(self):
+        # runner.py makes no approval or mutation under observe-only: true, so auto-merge-deps stays the
+        # active path there (t3x-nr-vault and t3x-nr-llm call the controller that way).
+        def call(setting):
+            return CONTROLLER + ("    with:\n      observe-only: " + setting + "\n" if setting is not None else "")
+        for name, setting, left_alone in (
+                ("observe-only true", "true", False),
+                ("observe-only the string true", '"true"', False),
+                ("observe-only false", "false", True),
+                ("observe-only the string false", '"false"', True),
+                ("observe-only missing", None, True),
+                ("observe-only from an expression", "${{ inputs.observe }}", True),
+                ("observe-only from an expression naming true", "${{ 'true' }}", True),
+                ("observe-only capitalised, not exactly true", '"True"', True)):
+            with self.subTest(name):
+                files = {"auto-merge.yml": CALLER, "c.yml": call(setting)}
+                code, output, calls = run_script(scenario(workflows=files), "--dry-run")
+                self.assertEqual(code, 0, output)
+                if left_alone:
+                    self.assertIn("skip - repository uses dependency-merge-controller; it enqueues itself", output)
+                else:
+                    self.assertIn(f"{ORG}/example#1: would enqueue - ", output)
+        with self.subTest("an observing call beside a calling one"):
+            files = {"auto-merge.yml": CALLER, "a.yml": call("true"), "b.yml": call("false")}
+            code, output, calls = run_script(scenario(workflows=files), "--dry-run")
+            self.assertIn("skip - repository uses dependency-merge-controller; it enqueues itself", output)
+        with self.subTest("the action in a step, observing"):
+            step = ("jobs:\n  j:\n    steps:\n      - uses: lufox-digital/.github/.github/actions/"
+                    "dependency-merge-controller@main\n        with:\n          observe-only: true\n")
+            code, output, calls = run_script(scenario(workflows={"auto-merge.yml": CALLER, "s.yml": step}), "--dry-run")
+            self.assertIn(f"{ORG}/example#1: would enqueue - ", output)
+
+    def test_a_workflow_that_names_the_controller_but_cannot_be_parsed_is_an_error(self):
+        files = {"auto-merge.yml": CALLER, "broken.yml": "jobs: [unclosed\n  uses: x/dependency-merge-controller.yml@main\n"}
+        code, output, calls = run_script(scenario(workflows=files), "--dry-run")
+        self.assertEqual(code, 1, output)
+        self.assertIn("example#1: error - unreadable: ", output)
 
     def test_a_repository_without_a_caller_of_auto_merge_deps_is_skipped(self):
         for name, files in (

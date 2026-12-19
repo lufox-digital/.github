@@ -127,7 +127,7 @@ pushes after such a removal waits up to 24 hours. After a removal by a person
 it by hand or closes it. The job acts only where auto-merge-deps.yml is the active path. Once per run and repository it
 reads the default branch's `.github/workflows` files and skips the repository's pull requests
 when any workflow calls `dependency-merge-controller` (its prepare phase approves as
-github-actions too, and it enqueues itself) or when none calls `auto-merge-deps.yml`; a failed
+github-actions too, and it enqueues itself; each workflow is parsed with yq and a call with `observe-only: true`, as boolean or string, does not count, since observe mode never approves or enqueues, while any other value or an expression does) or when none calls `auto-merge-deps.yml`; a failed
 read is an error for each of its pull requests. The head must also carry a completed, successful
 check run named "… / Auto-merge dependency PRs" (the auto-merge-deps job leaves it on the head
 commit, measured on four open Renovate pull requests on 2026-12-19). This repository's own pull requests count too: its `auto-merge-deps.yml` is a caller when its parsed `on:` key has `pull_request_target` (the self trigger); the check run there is named "Auto-merge dependency PRs" (measured on lufox-digital/.github#659). Right before the enqueue the pull request and its checks are read again and decided again with the same function as the first time (open, draft, queued, labels, reviews, removal, checks); a different decision is the one that holds and its line says so, and an auto-merge request armed in between or a moved head is a skip. The

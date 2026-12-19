@@ -90,7 +90,7 @@ FAULT_TYPES = {"FORBIDDEN", "INSUFFICIENT_SCOPES", "RATE_LIMITED", "RATE_LIMIT",
 AUTO_MERGE_WORKFLOW = "auto-merge-deps.yml"
 # A `uses:` line, not a comment, that calls the shared workflow (or, for the controller, its action).
 AUTO_MERGE_CALL = re.compile(r"^\s*(?:-\s*)?uses:\s*\S*/auto-merge-deps\.yml@", re.M)
-CONTROLLER_CALL = re.compile(r"^\s*(?:-\s*)?uses:\s*\S*/dependency-merge-controller(?:\.yml)?@", re.M)
+CONTROLLER_REF = re.compile(r"/dependency-merge-controller(?:\.yml)?@")
 AUTO_MERGE_CHECK = "Auto-merge dependency PRs"
 CALL_TIMEOUT_SECONDS = 90
 READ_ATTEMPTS = 3
@@ -254,6 +254,32 @@ class Programs:
         return outcome
 
 
+def calls_controller(text: str) -> bool:
+    """Whether a workflow calls dependency-merge-controller (the workflow or its action) in a way that
+    approves and enqueues. A call with observe-only: true makes no pull request or queue mutation
+    (runner.py: the approval POST sits under "if not api.observe_only", and the API wrapper raises on
+    every mutation in observe mode), so auto-merge-deps stays the active path there. An observe-only
+    value from an expression, or anything but true or "true", counts as a call: fail closed."""
+    try:
+        document = json.loads(run(["yq", "-o=json", ".", "-"], stdin=text))
+    except json.JSONDecodeError as error:
+        raise Unreadable(f"a workflow that names the controller is no JSON after yq: {error}") from error
+
+    def walk(node: object) -> bool:
+        if isinstance(node, dict):
+            if CONTROLLER_REF.search(str(node.get("uses", ""))):
+                settings = node.get("with")
+                observe = settings.get("observe-only") if isinstance(settings, dict) else None
+                if observe is not True and observe != "true":
+                    return True
+            return any(walk(value) for value in node.values())
+        if isinstance(node, list):
+            return any(walk(value) for value in node)
+        return False
+
+    return walk(document)
+
+
 def has_self_trigger(text: str) -> bool:
     """Whether a copy of auto-merge-deps.yml runs on pull_request_target itself (the repository that
     hosts the workflow handles its own pull requests that way). Decided from the parsed `on:` key."""
@@ -290,7 +316,7 @@ def repository_skip_reason(owner: str, repo: str) -> str | None:
             text = base64.b64decode(body["content"]).decode("utf-8", "replace")
         except (Unreadable, json.JSONDecodeError, KeyError, TypeError, ValueError) as error:
             raise Unreadable(f"could not read {name} of {owner}/{repo}: {error}") from error
-        if CONTROLLER_CALL.search(text):
+        if "dependency-merge-controller" in text and calls_controller(text):
             return "repository uses dependency-merge-controller; it enqueues itself"
         calls_auto_merge = calls_auto_merge or bool(AUTO_MERGE_CALL.search(text)) or (
             name == AUTO_MERGE_WORKFLOW and has_self_trigger(text))
