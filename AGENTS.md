@@ -130,9 +130,7 @@ when any workflow calls `dependency-merge-controller` (its prepare phase approve
 github-actions too, and it enqueues itself) or when none calls `auto-merge-deps.yml`; a failed
 read is an error for each of its pull requests. The head must also carry a completed, successful
 check run named "… / Auto-merge dependency PRs" (the auto-merge-deps job leaves it on the head
-commit, measured on four open Renovate pull requests on 2026-12-19). Limit: this repository's own
-pull requests, which auto-merge-deps.yml handles through its self trigger, are not called by
-any workflow and are skipped. Right before the enqueue the pull request and its checks are read again and decided again with the same function as the first time (open, draft, queued, labels, reviews, removal, checks); a different decision is the one that holds and its line says so, and an auto-merge request armed in between or a moved head is a skip. The
+commit, measured on four open Renovate pull requests on 2026-12-19). This repository's own pull requests count too: its `auto-merge-deps.yml` is a caller when its parsed `on:` key has `pull_request_target` (the self trigger); the check run there is named "Auto-merge dependency PRs" (measured on lufox-digital/.github#659). Right before the enqueue the pull request and its checks are read again and decided again with the same function as the first time (open, draft, queued, labels, reviews, removal, checks); a different decision is the one that holds and its line says so, and an auto-merge request armed in between or a moved head is a skip. The
 search accepts a count that moved between its pages and fails only at its 1000-result
 cap or when a page fails; a result shorter than the counts of its first and last page
 is a `::warning::` naming all three numbers, and the pull requests found are decided

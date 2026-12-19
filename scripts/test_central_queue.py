@@ -317,6 +317,25 @@ class DecisionTest(unittest.TestCase):
         self.assertEqual(code, 0, output)
         self.assertIn("skip - repository has no workflow calling auto-merge-deps.yml", output)
 
+    def test_the_repository_that_hosts_auto_merge_deps_counts_through_its_self_trigger(self):
+        own = (pathlib.Path(__file__).resolve().parent.parent / ".github/workflows/auto-merge-deps.yml").read_text()
+        for name, files, skipped in (
+                ("the real file with its pull_request_target trigger", {"auto-merge-deps.yml": own}, False),
+                ("a list of triggers", {"auto-merge-deps.yml": "on: [push, pull_request_target]\njobs: {}\n"}, False),
+                ("a single trigger", {"auto-merge-deps.yml": "on: pull_request_target\njobs: {}\n"}, False),
+                ("the trigger removed", {"auto-merge-deps.yml": own.replace("pull_request_target: # zizmor: ignore[dangerous-triggers]", "pull_request:")}, True),
+                ("only workflow_call", {"auto-merge-deps.yml": "on:\n  workflow_call:\njobs: {}\n"}, True),
+                ("the trigger named in a comment only", {"auto-merge-deps.yml": "# on: pull_request_target\non: push\njobs: {}\n"}, True),
+                ("the trigger in another file", {"other.yml": "on: pull_request_target\njobs: {}\n"}, True)):
+            with self.subTest(name):
+                self.assertEqual(own.count("pull_request_target: # zizmor"), 1)
+                code, output, calls = run_script(scenario(workflows=files), "--dry-run")
+                self.assertEqual(code, 0, output)
+                if skipped:
+                    self.assertIn("skip - repository has no workflow calling auto-merge-deps.yml", output)
+                else:
+                    self.assertIn(f"{ORG}/example#1: would enqueue - ", output)
+
     def test_a_failed_workflow_read_is_an_error_for_each_pull_request_of_the_repository(self):
         for broken in ("list", "file"):
             with self.subTest(broken):

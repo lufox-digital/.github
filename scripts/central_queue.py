@@ -254,6 +254,20 @@ class Programs:
         return outcome
 
 
+def has_self_trigger(text: str) -> bool:
+    """Whether a copy of auto-merge-deps.yml runs on pull_request_target itself (the repository that
+    hosts the workflow handles its own pull requests that way). Decided from the parsed `on:` key."""
+    try:
+        triggers = json.loads(run(["yq", "-o=json", ".on", "-"], stdin=text))
+    except json.JSONDecodeError as error:
+        raise Unreadable(f"the on: key of {AUTO_MERGE_WORKFLOW} is no JSON: {error}") from error
+    if isinstance(triggers, dict):
+        return "pull_request_target" in triggers
+    if isinstance(triggers, list):
+        return "pull_request_target" in triggers
+    return triggers == "pull_request_target"
+
+
 def repository_skip_reason(owner: str, repo: str) -> str | None:
     folder = f"repos/{owner}/{repo}/contents/.github/workflows"
     try:
@@ -278,7 +292,8 @@ def repository_skip_reason(owner: str, repo: str) -> str | None:
             raise Unreadable(f"could not read {name} of {owner}/{repo}: {error}") from error
         if CONTROLLER_CALL.search(text):
             return "repository uses dependency-merge-controller; it enqueues itself"
-        calls_auto_merge = calls_auto_merge or bool(AUTO_MERGE_CALL.search(text))
+        calls_auto_merge = calls_auto_merge or bool(AUTO_MERGE_CALL.search(text)) or (
+            name == AUTO_MERGE_WORKFLOW and has_self_trigger(text))
     if not calls_auto_merge:
         return f"repository has no workflow calling {AUTO_MERGE_WORKFLOW}"
     return None
