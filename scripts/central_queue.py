@@ -93,6 +93,7 @@ AUTO_MERGE_WORKFLOW = "auto-merge-deps.yml"
 AUTO_MERGE_USES = re.compile(r"/auto-merge-deps\.yml@")
 CONTROLLER_REF = re.compile(r"/dependency-merge-controller(?:\.yml)?@")
 AUTO_MERGE_CHECK = "Auto-merge dependency PRs"
+YQ_JSON = "-o=json"
 CALL_TIMEOUT_SECONDS = 90
 READ_ATTEMPTS = 3
 RETRY_PAUSE_SECONDS = float(os.environ.get("CENTRAL_QUEUE_RETRY_PAUSE", "5"))
@@ -313,7 +314,7 @@ def calls_controller(text: str) -> bool:
     every mutation in observe mode), so auto-merge-deps stays the active path there. An observe-only
     value from an expression, or anything but true or "true", counts as a call: fail closed."""
     try:
-        document = json.loads(run(["yq", "-o=json", ".", "-"], stdin=text))
+        document = json.loads(run(["yq", YQ_JSON, ".", "-"], stdin=text))
     except json.JSONDecodeError as error:
         raise Unreadable(f"a workflow that names the controller is no JSON after yq: {error}") from error
     if is_reusable_definition(document):
@@ -325,7 +326,7 @@ def calls_auto_merge_deps(text: str) -> bool:
     """Whether a job of the workflow has a parsed `uses` that names auto-merge-deps.yml: a quoted key
     counts, a line of a run: block or a comment does not."""
     try:
-        document = json.loads(run(["yq", "-o=json", ".", "-"], stdin=text))
+        document = json.loads(run(["yq", YQ_JSON, ".", "-"], stdin=text))
     except json.JSONDecodeError as error:
         raise Unreadable(f"a workflow that names {AUTO_MERGE_WORKFLOW} is no JSON after yq: {error}") from error
     jobs = document.get("jobs") if isinstance(document, dict) else None
@@ -337,7 +338,7 @@ def has_self_trigger(text: str) -> bool:
     """Whether a copy of auto-merge-deps.yml runs on pull_request_target itself (the repository that
     hosts the workflow handles its own pull requests that way). Decided from the parsed `on:` key."""
     try:
-        triggers = json.loads(run(["yq", "-o=json", ".on", "-"], stdin=text))
+        triggers = json.loads(run(["yq", YQ_JSON, ".on", "-"], stdin=text))
     except json.JSONDecodeError as error:
         raise Unreadable(f"the on: key of {AUTO_MERGE_WORKFLOW} is no JSON: {error}") from error
     if isinstance(triggers, dict):
