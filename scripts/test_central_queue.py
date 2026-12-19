@@ -81,6 +81,8 @@ elif "enqueuePullRequest" in query:
     log("enqueue", id=fields["id"], oid=fields["oid"])
     (d / "enqueue_attempted").write_text("1")
     if scenario.get("enqueue_fail"):
+        if scenario.get("queued_despite_failure"):
+            (d / "queued").write_text("1")  # the entry was made, only the answer was lost
         fail(scenario["enqueue_fail"])
     if scenario.get("enqueue_error"):
         # What gh does for GraphQL errors: the whole answer on stdout, the first message on stderr.
@@ -552,6 +554,13 @@ class DecisionTest(unittest.TestCase):
         node["status"], node["conclusion"] = "IN_PROGRESS", None
         self.assert_skipped(scenario(checks=pages), "check(s) pending")
 
+    def test_a_list_with_only_the_auto_merge_check_stops_it(self):
+        pages = copy.deepcopy(GREEN)
+        for nodes in contexts(pages):
+            nodes[:] = [n for n in nodes if (n.get("name") or "").endswith("Auto-merge dependency PRs")]
+        self.assertTrue(any(n for nodes in contexts(pages) for n in nodes), "the fixture keeps the job's check run")
+        self.assert_skipped(scenario(checks=pages), "no checks reported yet")
+
     def test_an_empty_check_list_stops_it(self):
         self.assert_skipped(scenario(checks=without_checks(GREEN)), "no checks reported yet")
 
@@ -697,6 +706,18 @@ class DecisionTest(unittest.TestCase):
         self.assertEqual(code, 1, output)
         self.assertIn("error - enqueue failed: the App token lacks the workflows permission", output)
         self.assertEqual(changes(calls), ["enqueue"])
+
+    def test_an_enqueue_whose_answer_was_lost_is_a_success_when_the_pull_request_shows_it(self):
+        # The mutation raised, but the re-read shows the expected head in the queue or merged.
+        for name, extra in (("in the queue", {}), ("merged", {"merged_after_enqueue": True})):
+            with self.subTest(name):
+                code, output, calls = run_script(scenario(enqueue_fail="HTTP 502", queued_despite_failure=True, **extra))
+                self.assertEqual(code, 0, output)
+                self.assertIn(f"{ORG}/example#1: enqueue - ", output)
+        # The same failure with a pull request that is not in the queue stays an error.
+        code, output, calls = run_script(scenario(enqueue_fail="HTTP 502"))
+        self.assertEqual(code, 1, output)
+        self.assertIn("error - enqueue failed", output)
 
     def test_a_pull_request_that_merged_at_once_is_a_success(self):
         # A queue with nothing ahead can merge it before the read-back (state MERGED, not queued).

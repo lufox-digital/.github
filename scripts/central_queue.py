@@ -484,7 +484,7 @@ def judge(programs: Programs, owner: str, repo: str, number: int, pr: dict) -> t
         return "skip", "failed: " + ", ".join(summary["failed"]), None
     if summary["cancelled"]:
         return "skip", "cancelled without a replacement: " + ", ".join(summary["cancelled"]), None
-    if summary["seen"] == 0:
+    if summary["total"] == 0:  # the job's own check run is not counted in total
         return "skip", "no checks reported yet", None
     if summary["pending"]:
         return "skip", f"{len(summary['pending'])} check(s) pending", None
@@ -539,6 +539,9 @@ def evaluate(programs: Programs, owner: str, repo: str, number: int, dry_run: bo
             moved = None
         if moved and moved["headRefOid"] != head:
             return "skip", f"head moved from {head[:7]} to {moved['headRefOid'][:7]} while it was enqueued"
+        if moved and moved["headRefOid"] == head and (moved["isInMergeQueue"] or moved["state"] == "MERGED"):
+            # The entry was made and only the answer was lost.
+            return "enqueue", f"{head[:7]} approved, {green}" + (", merged at once" if moved["state"] == "MERGED" else "")
         if isinstance(error, Refused):
             # GitHub refusing the entry (conflict, missing review) is the pull
             # request's state, not a fault of this run; the next run asks again.
