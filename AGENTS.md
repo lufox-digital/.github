@@ -99,6 +99,49 @@ workflow in the repository is failing. `scripts/scheduled-failing.py
 --dry-run` prints the planned actions without writing. `GITHUB_TOKEN` reads
 public repositories only.
 
+## Central merge queue
+
+`auto-merge-deps.yml` approves a Renovate update and waits at most 15 minutes
+for its checks, so on a merge-queue branch with a slow CI the run ends
+"approved, not merged" (#639). `.github/workflows/central-merge-queue.yml` runs
+every 30 minutes (minute 7 and 37) and on `workflow_dispatch` (the `dry-run`
+input defaults to true). It runs `scripts/central_queue.py`, which searches the
+organisation for open Renovate pull requests, keeps those whose base branch has
+a merge queue (`isMergeQueueEnabled`), re-checks the conditions of
+`auto-merge-deps.yml` and enqueues the ones that pass; it prints one line with
+the decision per pull request. The check query and the programs that reduce it
+are read from `auto-merge-deps.yml`, not copied. A pull request without a
+`renovate/stability-days` status passes that one condition. It authenticates
+with the org App behind `PROJECT_APP_ID`, which needs Contents, Pull
+requests and Workflows write (a pull request that changes `.github/workflows`
+is refused for a token without Workflows) and Checks and Statuses read on all
+repositories; the mint step asks for exactly these five. While the installation lacks one of them the job is
+inactive: a second mint without the two read permissions tells that refusal from
+a broken App, and the run prints one warning and ends green without reading
+anything; when that mint fails too, the job fails. Pull requests with a review
+that asks for changes are skipped. So is one the merge queue removed: for any reason but a person's it waits
+until 24 hours after the latest removal and is then tried once more, so a real failing
+merge_group check costs one merge-group run per day, and a new head that Renovate
+pushes after such a removal waits up to 24 hours. After a removal by a person
+(`manual`) the job does not enqueue it, a newer head included: a person enqueues
+it by hand or closes it. The latest removal decides, so a later removal with another
+reason (the queue's own, after a person requeued it) ends that hold and counts as any other removal. The job acts only where auto-merge-deps.yml is the active path. Once per run and repository it
+reads the default branch's `.github/workflows` files and skips the repository's pull requests
+when any workflow calls `dependency-merge-controller` (its prepare phase approves as
+github-actions too, and it enqueues itself; each workflow is parsed with yq and a call with `observe-only: true`, as boolean or string, does not count, since observe mode never approves or enqueues, while any other value or an expression does; a workflow file whose parsed `on:` holds only `workflow_call` is a reusable definition and calls nothing, such as this repository's own `dependency-merge-controller.yml`) or when none calls `auto-merge-deps.yml` (read from the parsed `jobs.<job>.uses`, so a quoted key counts and a line in a `run:` block does not); a failed
+read is an error for each of its pull requests. The repository decision is made once per repository when its first pull request comes up in the run's order and is cached, so a pull request of a skipped repository costs no read. The order of the pull requests is alphabetical, rotated by `GITHUB_RUN_NUMBER` modulo their count (the start index is logged), so a run cut short by its deadline does not always drop the same tail. Known limit: a repository that wraps `dependency-merge-controller` in its own reusable workflow (a file with only `workflow_call`) is not recognised as a controller user; none exists in lufox-digital (code search `dependency-merge-controller org:lufox-digital path:.github/workflows`, 2026-12-19: 6 files, the 4 outside lufox-digital/.github are triggered by `pull_request_target` or `workflow_run`). Before every gh call the script computes the time left to its deadline (`CENTRAL_QUEUE_MAX_MINUTES`), caps the call's timeout at it (90 seconds at most) and stops with the rest counted as unfinished when under 30 seconds are left. The head must also carry a completed, successful
+check run named "… / Auto-merge dependency PRs" (the auto-merge-deps job leaves it on the head
+commit, measured on four open Renovate pull requests on 2026-12-19). This repository's own pull requests count too: its `auto-merge-deps.yml` is a caller when its parsed `on:` key has `pull_request_target` (the self trigger); the check run there is named "Auto-merge dependency PRs" (measured on lufox-digital/.github#659). Right before the enqueue the pull request and its checks are read again and decided again with the same function as the first time (open, draft, queued, labels, reviews, removal, checks); the checks query selects the commit oid and a result that describes another commit than the head is a skip; a different decision is the one that holds and its line says so, and an auto-merge request armed in between or a moved head is a skip. The
+search accepts a count that moved between its pages and fails only at its 1000-result
+cap or when a page fails; a result shorter than the counts of its first and last page
+is a `::warning::` naming all three numbers, and the pull requests found are decided
+(a missed one waits for the next run); one pull request that raises an unexpected
+exception is an error of its own and the rest are still decided. Only a refusal about the pull request's own
+state is a skip at the enqueue: a GraphQL error of type UNPROCESSABLE, or an error
+whose message matches a known wording. Every other error fails the run: INTERNAL,
+NOT_FOUND and untyped errors, permission, authentication, rate-limit and transport errors,
+the missing Workflows permission included. Tests: `scripts/test_central_queue.py`.
+
 ## Release version check
 
 `.github/workflows/release-version.yml` checks a release pull request: one whose
