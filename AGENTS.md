@@ -124,7 +124,7 @@ until 24 hours after the latest removal and is then tried once more, so a real f
 merge_group check costs one merge-group run per day, and a new head that Renovate
 pushes after such a removal waits up to 24 hours. After a removal by a person
 (`manual`) the job never enqueues it again, a newer head included: a person enqueues
-it by hand or closes it. The hold labels are read again right before the enqueue. The
+it by hand or closes it. Right before the enqueue the pull request and its checks are read again and decided again with the same function as the first time (open, draft, queued, labels, reviews, removal, checks); a different decision is the one that holds and its line says so, and an auto-merge request armed in between or a moved head is a skip. The
 search accepts a count that moved between its pages and fails only at its 1000-result
 cap or when a page fails; a result shorter than the counts of its first and last page
 is a `::warning::` naming all three numbers, and the pull requests found are decided

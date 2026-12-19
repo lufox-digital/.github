@@ -306,76 +306,89 @@ def read_pull_request(owner: str, repo: str, number: int) -> dict | None:
     return ((answer.get("data") or {}).get("repository") or {}).get("pullRequest")
 
 
-def evaluate(programs: Programs, owner: str, repo: str, number: int, dry_run: bool) -> tuple[str, str]:
-    """Return (decision, reason). Decisions: enqueue, would enqueue, skip, error."""
-    pr = read_pull_request(owner, repo, number)
-    if not pr:
-        return "skip", "the pull request is gone"
+def judge(programs: Programs, owner: str, repo: str, number: int, pr: dict) -> tuple[str, str, dict | None]:
+    """The eligibility decision for one read of a pull request, used for the first read and again
+    for the read just before the enqueue. Returns ("skip", reason, None), or ("ready", the
+    summary of the green checks, the hold-label state)."""
     if pr["state"] != "OPEN":
-        return "skip", f"not open ({pr['state'].lower()})"
+        return "skip", f"not open ({pr['state'].lower()})", None
     if (pr["author"] or {}).get("login", "").removesuffix("[bot]") != AUTHOR:
-        return "skip", "not a Renovate pull request"
+        return "skip", "not a Renovate pull request", None
     if pr["isDraft"]:
-        return "skip", "draft"
+        return "skip", "draft", None
     if not pr["isMergeQueueEnabled"]:
-        return "skip", f"base branch {pr['baseRefName']} has no merge queue"
+        return "skip", f"base branch {pr['baseRefName']} has no merge queue", None
     if pr["isInMergeQueue"]:
-        return "skip", "already in the merge queue"
+        return "skip", "already in the merge queue", None
 
     state = jq(programs.hold_select, {"labels": pr["labels"]["nodes"], "autoMergeRequest": pr["autoMergeRequest"]})
     if state["hold"]:
-        return "skip", "hold label " + ", ".join(state["hold"])
+        return "skip", "hold label " + ", ".join(state["hold"]), None
 
     if pr["reviewDecision"] == "CHANGES_REQUESTED":
-        return "skip", "changes requested"
+        return "skip", "changes requested", None
     asking = [r["author"]["login"] for r in pr["latestReviews"]["nodes"]
               if r["state"] == "CHANGES_REQUESTED" and r.get("author")]
     if asking:
-        return "skip", "changes requested by " + ", ".join(asking)
+        return "skip", "changes requested by " + ", ".join(asking), None
 
     head = pr["headRefOid"]
     approvals = [r for r in pr["reviews"]["nodes"]
                  if (r["author"] or {}).get("login", "").removesuffix("[bot]") == APPROVER
                  and (r["commit"] or {}).get("oid") == head]
     if not approvals:
-        return "skip", f"no approval of {head[:7]} by {APPROVER}"
+        return "skip", f"no approval of {head[:7]} by {APPROVER}", None
     removal = removed_from_queue(pr)
     if removal:
-        return "skip", removal
+        return "skip", removal, None
 
     pages = read_with_retries(programs.checks_query, {"owner": owner, "repo": repo, "number": number}, paginate=True)
     stability = stability_state(pages)
     if stability not in (None, "SUCCESS"):
-        return "skip", f"{STABILITY_STATUS} is {stability.lower()}"
+        return "skip", f"{STABILITY_STATUS} is {stability.lower()}", None
     summary = jq(programs.checks_select, pages)
     if summary["failed"]:
-        return "skip", "failed: " + ", ".join(summary["failed"])
+        return "skip", "failed: " + ", ".join(summary["failed"]), None
     if summary["cancelled"]:
-        return "skip", "cancelled without a replacement: " + ", ".join(summary["cancelled"])
+        return "skip", "cancelled without a replacement: " + ", ".join(summary["cancelled"]), None
     if summary["seen"] == 0:
-        return "skip", "no checks reported yet"
+        return "skip", "no checks reported yet", None
     if summary["pending"]:
-        return "skip", f"{len(summary['pending'])} check(s) pending"
+        return "skip", f"{len(summary['pending'])} check(s) pending", None
     green = f"{summary['total']} checks green, " + (
         f"{STABILITY_STATUS} passed" if stability else f"no {STABILITY_STATUS} status")
+    return "ready", green, state
 
+
+def evaluate(programs: Programs, owner: str, repo: str, number: int, dry_run: bool) -> tuple[str, str]:
+    """Return (decision, reason). Decisions: enqueue, would enqueue, skip, error."""
+    pr = read_pull_request(owner, repo, number)
+    if not pr:
+        return "skip", "the pull request is gone"
+    verdict, green, state = judge(programs, owner, repo, number, pr)
+    if verdict == "skip":
+        return "skip", green
+    head = pr["headRefOid"]
     if dry_run:
         armed = ", would clear an armed auto-merge request" if state["armed"] else ""
         return "would enqueue", f"{head[:7]} approved, {green}{armed}"
 
     if state["armed"]:
         graphql(DISABLE_AUTO_MUTATION, {"id": pr["id"]})
-    # Read once more right before the enqueue: a hold label or a push since the first read counts.
+    # Read once more right before the enqueue and decide again with the same function: whatever
+    # changed since the first read (a label, a push, a request armed, a close, a draft, a queue
+    # entry, a check) counts, and the later decision is the one that holds.
     again = read_pull_request(owner, repo, number)
     if not again:
         return "error", "the pull request could not be read again before the enqueue"
-    if state["armed"] and again["autoMergeRequest"] is not None:
-        return "error", "an armed auto-merge request could not be cleared"
-    held = jq(programs.hold_select, {"labels": again["labels"]["nodes"], "autoMergeRequest": None})["hold"]
-    if held:
-        return "skip", "hold label " + ", ".join(held) + " set while it was checked"
-    head = again["headRefOid"]
-    if head != pr["headRefOid"]:
+    verdict, detail, _ = judge(programs, owner, repo, number, again)
+    if verdict == "skip":
+        return "skip", f"{detail}; the first read said it was eligible, the decision changed while it was checked"
+    if again["autoMergeRequest"] is not None:
+        if state["armed"]:
+            return "error", "an armed auto-merge request could not be cleared"
+        return "skip", "an auto-merge request was armed while it was checked"
+    if again["headRefOid"] != head:
         return "skip", "the branch moved while it was checked"
     try:
         answer = graphql(ENQUEUE_MUTATION, {"id": pr["id"], "oid": head})

@@ -84,7 +84,8 @@ elif "statusCheckRollup" in query:
     log("checks", repo=fields["repo"], number=fields["number"])
     if scenario.get("checks_fail"):
         fail("HTTP 502")
-    print(json.dumps(scenario["checks"]))
+    later = scenario.get("checks_second")
+    print(json.dumps(later if later and count("checks") >= 2 else scenario["checks"]))
 else:
     n = count("read")
     log("read", repo=fields["repo"], number=fields["number"])
@@ -93,6 +94,8 @@ else:
     pr = json.loads(json.dumps(scenario.get("pr_by_number", {}).get(str(fields["number"]), scenario["pr"])))
     if scenario.get("late_label") and n >= 2:
         pr["labels"]["nodes"].append({"name": scenario["late_label"]})
+    if n >= 2:
+        pr.update(scenario.get("second_read", {}))
     if scenario.get("moved_on_enqueue") and (d / "enqueue_attempted").exists():
         pr["headRefOid"] = "e" * 40
     if scenario.get("read_fail_after_enqueue") and (d / "enqueue_attempted").exists():
@@ -351,8 +354,18 @@ class DecisionTest(unittest.TestCase):
         armed = pull_request(autoMergeRequest={"enabledAt": "2026-12-18"})
         code, output, calls = run_script(scenario(pr=armed, moved_after_disable=True))
         self.assertEqual(code, 0, output)
-        self.assertIn("the branch moved", output)
+        # The new head has no approval of the bot, so the decision itself changed.
+        self.assertIn("no approval of eeeeee", output)
+        self.assertIn("the decision changed while it was checked", output)
         self.assertNotIn("enqueue", kinds(calls))
+
+    def test_a_branch_that_moved_to_an_approved_head_is_not_enqueued_on_the_old_checks(self):
+        new = "e" * 40
+        approved = {"nodes": [{"author": {"login": "github-actions"}, "commit": {"oid": new}}]}
+        code, output, calls = run_script(scenario(second_read={"headRefOid": new, "reviews": approved}))
+        self.assertEqual(code, 0, output)
+        self.assertIn("skip - the branch moved while it was checked", output)
+        self.assertEqual(changes(calls), [], output)
 
     # Each string is a wording GitHub was seen to use; the comment names where.
     STATE_REFUSALS = (
@@ -501,8 +514,39 @@ class DecisionTest(unittest.TestCase):
             with self.subTest(label):
                 code, output, calls = run_script(scenario(late_label=label))
                 self.assertEqual(code, 0, output)
-                self.assertIn(f"skip - hold label {label} set while it was checked", output)
+                self.assertIn(f"skip - hold label {label}; the first read said it was eligible, the decision "
+                              "changed while it was checked", output)
                 self.assertEqual(changes(calls), [], output)
+
+    def test_every_condition_is_decided_again_on_the_read_before_the_enqueue(self):
+        for name, change, reason in (
+                ("closed", {"state": "CLOSED"}, "not open (closed)"),
+                ("merged", {"state": "MERGED"}, "not open (merged)"),
+                ("draft", {"isDraft": True}, "draft"),
+                ("queued", {"isInMergeQueue": True}, "already in the merge queue"),
+                ("changes requested", {"reviewDecision": "CHANGES_REQUESTED"}, "changes requested"),
+                ("queue switched off", {"isMergeQueueEnabled": False}, "has no merge queue")):
+            with self.subTest(name):
+                code, output, calls = run_script(scenario(second_read=change))
+                self.assertEqual(code, 0, output)
+                self.assertIn(f"{ORG}/example#1: skip - ", output)
+                self.assertIn(reason, output)
+                self.assertIn("the decision changed while it was checked", output)
+                self.assertEqual(changes(calls), [], output)
+
+    def test_an_auto_merge_request_armed_between_the_reads_is_not_enqueued_over(self):
+        code, output, calls = run_script(scenario(second_read={"autoMergeRequest": {"enabledAt": "2026-12-18"}}))
+        self.assertEqual(code, 0, output)
+        self.assertIn("skip - an auto-merge request was armed while it was checked", output)
+        self.assertEqual(changes(calls), [], output)
+
+    def test_a_check_that_turned_red_between_the_reads_stops_the_enqueue(self):
+        # The checks are read again with the second read.
+        code, output, calls = run_script(scenario(checks_second=load("t3x-contexts-221")))
+        self.assertEqual(code, 0, output)
+        self.assertIn("skip - failed: ", output)
+        self.assertIn("the decision changed while it was checked", output)
+        self.assertEqual(changes(calls), [], output)
 
     def test_removal_times_are_compared_as_instants_whatever_offset_they_are_written_in(self):
         # createdAt is parsed with its offset: written as text, "-12:00" makes a later instant look
