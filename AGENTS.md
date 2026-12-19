@@ -122,12 +122,13 @@ anything; when that mint fails too, the job fails. Pull requests with a review
 that asks for changes are skipped. So is one the merge queue removed: for any reason but a person's it waits
 until 24 hours after the latest removal and is then tried once more, so a real failing
 merge_group check costs one merge-group run per day, and a new head that Renovate
-pushes after such a removal waits up to 24 hours. A removal by a person (`manual`)
-adds the label `deps-no-automerge`, which `auto-merge-deps.yml` honours too, and
-skips; the person's decision stays in force until someone removes the label (a dry run
-only reports it). The labels are read again right before the enqueue. A failed label
-call is an error for that pull request alone. The search accepts a count that moved between its pages and
-fails only at its 1000-result cap; one pull request that raises an unexpected
+pushes after such a removal waits up to 24 hours. After a removal by a person
+(`manual`) the job never enqueues it again, a newer head included: a person enqueues
+it by hand or closes it. The hold labels are read again right before the enqueue. The
+search accepts a count that moved between its pages and fails only at its 1000-result
+cap or when a page fails; a result shorter than the counts of its first and last page
+is a `::warning::` naming all three numbers, and the pull requests found are decided
+(a missed one waits for the next run); one pull request that raises an unexpected
 exception is an error of its own and the rest are still decided. Only a refusal about the pull request's own
 state is a skip at the enqueue: a GraphQL error of type UNPROCESSABLE, any error on the
 enqueue mutation's path, or a known wording, whatever its text. Permission, authentication,

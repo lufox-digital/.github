@@ -31,7 +31,7 @@ import json, os, pathlib, sys
 d = pathlib.Path(os.environ["STUB_DIR"])
 args = sys.argv[1:]
 scenario = json.loads((d / "scenario.json").read_text())
-query = next((a[len("query="):] for a in args if a.startswith("query=")), "")
+query = next(a[len("query="):] for a in args if a.startswith("query="))
 fields = {a.split("=", 1)[0]: a.split("=", 1)[1] for a in args if "=" in a and not a.startswith("query=")}
 
 
@@ -52,12 +52,6 @@ def fail(message, code=1):
     sys.exit(code)
 
 
-if args[:3] == ["api", "-X", "POST"] and args[3].endswith("/labels"):
-    log("label", path=args[3], labels=[a for a in args if a.startswith("labels[]=")])
-    if scenario.get("label_fail"):
-        fail("HTTP 403: Resource not accessible by integration")
-    print("[]")
-    sys.exit(0)
 assert args[:2] == ["api", "graphql"], args
 if "search(" in query:
     assert "--paginate" in args and "--slurp" in args, args
@@ -476,54 +470,31 @@ class DecisionTest(unittest.TestCase):
 
     def labelled(self, *events, **kw):
         nodes = [{"createdAt": created, "reason": reason} for created, reason in events]
-        pr = pull_request(timelineItems={"filteredCount": len(nodes), "nodes": nodes}, **kw)
-        return pr
+        return pull_request(timelineItems={"filteredCount": len(nodes), "nodes": nodes}, **kw)
 
-    def test_a_removal_by_a_person_is_kept_through_the_hold_label(self):
-        message = "skip - removed by a person; labelled deps-no-automerge (remove the label to allow merging)"
-        for age in (1, 25, 24 * 90):
-            with self.subTest(hours=age):
-                code, output, calls = run_script(scenario(pr=self.labelled((ago(age), "manual"))))
-                self.assertEqual(code, 0, output)
-                self.assertIn(message, output)
-                self.assertEqual(changes(calls), [], output)
-                labels = [c for c in calls if c["kind"] == "label"]
-                self.assertEqual(len(labels), 1, output)
-                self.assertEqual(labels[0]["path"], "repos/" + ORG + "/example/issues/1/labels")
-                self.assertEqual(labels[0]["labels"], ["labels[]=deps-no-automerge"])
+    def test_a_removal_by_a_person_is_never_enqueued_by_this_job(self):
+        message = "skip - removed from the queue by a person; enqueue it by hand or close it"
+        for args in ((), ("--dry-run",)):
+            for age in (1, 25, 24 * 90):
+                with self.subTest(hours=age, args=args):
+                    code, output, calls = run_script(scenario(pr=self.labelled((ago(age), "manual"))), *args)
+                    self.assertEqual(code, 0, output)
+                    self.assertIn(message, output)
+                    self.assertEqual(changes(calls), [], output)
+                    self.assertEqual(kinds(calls).count("label"), 0, output)
 
-    def test_the_label_is_added_once_because_the_next_run_sees_it_as_a_hold(self):
-        for label in ("deps-no-automerge", "deps-major"):
-            with self.subTest(label):
-                pr = self.labelled((ago(1), "manual"), labels={"nodes": [{"name": label}]})
-                code, output, calls = run_script(scenario(pr=pr))
-                self.assertEqual(code, 0, output)
-                self.assertIn(f"skip - hold label {label}", output)
-                self.assertNotIn("label", kinds(calls))
-                self.assertEqual(changes(calls), [], output)
+    def test_a_removal_by_a_person_leaves_a_newer_head_to_a_person_too(self):
+        # No approval, head or date of a newer head is compared: the latest removal decides.
+        code, output, calls = run_script(scenario(pr=self.labelled((ago(24 * 30), "manual"), (ago(24 * 60), "failed_checks"))))
+        self.assertIn("skip - removed from the queue by a person", output)
+        self.assertEqual(changes(calls), [], output)
 
-    def test_a_removal_by_a_person_is_only_reported_in_a_dry_run(self):
-        code, output, calls = run_script(scenario(pr=self.labelled((ago(1), "manual"))), "--dry-run")
-        self.assertEqual(code, 0, output)
-        self.assertIn("skip - removed by a person; would label deps-no-automerge", output)
-        self.assertNotIn("label", kinds(calls))
-
-    def test_a_label_call_that_fails_is_an_error_for_that_pull_request_only(self):
-        search = search_pages(candidate(1), candidate(2))
-        by_number = {"1": self.labelled((ago(1), "manual")), "2": pull_request()}
-        code, output, calls = run_script(scenario(search=search, pr_by_number=by_number, pr=pull_request(),
-                                                  label_fail=True))
-        self.assertEqual(code, 1, output)
-        self.assertIn("example#1: error - removed by a person, but labelling it deps-no-automerge failed", output)
-        self.assertIn("example#2: enqueue", output)
-        self.assertEqual([c["id"] for c in calls if c["kind"] == "enqueue"], [by_number["2"]["id"]], output)
-
-    def test_no_other_removal_adds_a_label(self):
+    def test_no_other_removal_is_held_for_a_person(self):
         for reason in ("checks_timed_out", "failed_checks", "merge_conflict", None):
             with self.subTest(reason):
                 code, output, calls = run_script(scenario(pr=self.labelled((ago(1), reason))))
                 self.assertEqual(code, 0, output)
-                self.assertNotIn("label", kinds(calls))
+                self.assertNotIn("by a person", output)
 
     def test_a_hold_label_set_after_the_first_read_stops_the_enqueue(self):
         for label in ("deps-no-automerge", "deps-major"):
@@ -680,13 +651,18 @@ class ListingTest(unittest.TestCase):
         self.assertEqual(code, 0, output)
         self.assertEqual(output.count(": would enqueue - "), 120)
 
-    def test_a_search_that_returned_fewer_pull_requests_than_it_counted_stops_the_run(self):
-        pages = search_pages(candidate(1), candidate(2))
-        pages[0]["data"]["search"]["issueCount"] = 3
-        code, output, calls = run_script(scenario(search=pages))
-        self.assertEqual(code, 1, output)
-        self.assertIn("::error::Could not list", output)
-        self.assertEqual([k for k in kinds(calls) if k != "search"], [])
+    def test_a_search_that_returned_fewer_pull_requests_than_it_counted_warns_and_goes_on(self):
+        nodes = [candidate(number=n) for n in range(1, 121)]
+        for first, last in ((125, 130), (121, 125), (130, 125), (125, 121)):
+            with self.subTest(first=first, last=last):
+                pages = search_pages(*nodes)
+                pages[0]["data"]["search"]["issueCount"] = first
+                pages[-1]["data"]["search"]["issueCount"] = last
+                code, output, calls = run_script(scenario(search=pages), "--dry-run")
+                self.assertEqual(code, 0, output)
+                self.assertIn(f"::warning::The search counted {first} pull requests on its first page and {last} "
+                              "on its last and returned 120;", output)
+                self.assertEqual(output.count(": would enqueue - "), 120)
 
     def test_a_count_that_moved_between_pages_is_accepted_inside_the_first_and_the_last_count(self):
         # Renovate opened or closed a pull request while the pages were read.
@@ -700,9 +676,9 @@ class ListingTest(unittest.TestCase):
                 self.assertEqual(code, 0, output)
                 self.assertEqual(output.count(": would enqueue - "), 120)
 
-    def test_a_set_outside_the_first_and_the_last_count_stops_the_run(self):
+    def test_a_set_larger_than_the_first_and_the_last_count_stops_the_run(self):
         nodes = [candidate(number=n) for n in range(1, 121)]
-        for first, last in ((125, 130), (110, 115), (121, 125)):
+        for first, last in ((110, 115), (119, 100)):
             with self.subTest(first=first, last=last):
                 pages = search_pages(*nodes)
                 pages[0]["data"]["search"]["issueCount"] = first
@@ -710,6 +686,7 @@ class ListingTest(unittest.TestCase):
                 code, output, calls = run_script(scenario(search=pages), "--dry-run")
                 self.assertEqual(code, 1, output)
                 self.assertIn("::error::Could not list", output)
+                self.assertEqual(output.count(": would enqueue - "), 0)
 
     def test_a_pull_request_a_page_repeats_is_decided_once(self):
         # A pull request closed ahead of the second page shifts the results, so one shows twice.

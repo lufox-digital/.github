@@ -242,10 +242,14 @@ def candidates(org: str) -> list[dict]:
     first, last = pages[0]["data"]["search"]["issueCount"], pages[-1]["data"]["search"]["issueCount"]
     if max(first, last) >= SEARCH_LIMIT or len(found) >= SEARCH_LIMIT:
         raise Unreadable(f"the search counted {max(first, last)} pull requests and reads at most {SEARCH_LIMIT}")
-    if not min(first, last) <= len(found) <= max(first, last):
-        # More than the counts of the first and the last page allow: pages were lost.
+    if len(found) > max(first, last):
+        # More than the counts of the first and the last page allow: not a shifted page.
         raise Unreadable(f"the search counted {first} pull requests on its first page and {last} on its "
                          f"last and returned {len(found)}")
+    if len(found) < min(first, last):
+        # A pull request that moved between two pages was missed; the next run, 30 minutes later, finds it.
+        print(f"::warning::The search counted {first} pull requests on its first page and {last} on its "
+              f"last and returned {len(found)}; the pull requests it missed wait for the next run.")
     return found
 
 
@@ -265,7 +269,6 @@ def stability_state(pages: list) -> str | None:
 # organisation on 2026-12-18: merged 754, checks_timed_out 159, failed_checks 27, manual 3,
 # merge_conflict 3): a createdAt and a reason, not the pull request's head.
 RETRY_AFTER = datetime.timedelta(hours=24)
-PERSON_LABEL = "deps-no-automerge"
 
 
 def utc(stamp: str) -> datetime.datetime:
@@ -274,29 +277,29 @@ def utc(stamp: str) -> datetime.datetime:
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=datetime.timezone.utc)
 
 
-def removed_from_queue(pr: dict, now: datetime.datetime | None = None) -> tuple[str, bool] | None:
+def removed_from_queue(pr: dict, now: datetime.datetime | None = None) -> str | None:
     """Why the merge queue's latest removal of this pull request holds it, if it does.
 
-    Returns (text, by_a_person). A removal by a person (reason "manual") always holds: the
-    caller turns it into the hold label, so it stays in force until someone removes the label.
-    Any other removal, whatever the reason, holds until 24 hours after the latest one and
-    then the pull request is tried again. The event carries no head and is compared with
-    nothing else, so a new head that Renovate pushes after such a removal waits up to 24 hours.
+    A removal by a person (reason "manual") holds it for good: this job never enqueues it
+    again, a person enqueues it by hand or closes it. The event carries no head, so after such a
+    removal a newer head that Renovate pushes is left to a person too. Any other removal,
+    whatever the reason, holds until 24 hours after the latest one and then the pull request is
+    tried again; a new head pushed after it waits up to 24 hours.
     """
     events = pr["timelineItems"]
     if not events["filteredCount"]:
         return None
     dated = [(utc(e["createdAt"]), e) for e in events["nodes"] if e.get("createdAt")]
     if not dated:
-        return f"the merge queue removed it {events['filteredCount']} time(s) before and the date is unknown", False
+        return f"the merge queue removed it {events['filteredCount']} time(s) before and the date is unknown"
     removed, latest = max(dated, key=lambda pair: pair[0])
     if latest.get("reason") == "manual":
-        return f"removed by a person ({removed.strftime('%Y-%m-%dT%H:%M:%SZ')})", True
+        return "removed from the queue by a person; enqueue it by hand or close it"
     retry = removed + RETRY_AFTER
     if (now or datetime.datetime.now(datetime.timezone.utc)) < retry:
         return (f"the merge queue removed it on {removed.strftime('%Y-%m-%dT%H:%M:%SZ')} "
                 f"({latest.get('reason') or 'no reason'}); "
-                f"it is tried again at most once per 24 hours, next after {retry.strftime('%Y-%m-%dT%H:%M:%SZ')}"), False
+                f"it is tried again at most once per 24 hours, next after {retry.strftime('%Y-%m-%dT%H:%M:%SZ')}")
     return None
 
 
@@ -339,19 +342,8 @@ def evaluate(programs: Programs, owner: str, repo: str, number: int, dry_run: bo
     if not approvals:
         return "skip", f"no approval of {head[:7]} by {APPROVER}"
     removal = removed_from_queue(pr)
-    if removal and not removal[1]:
-        return "skip", removal[0]
     if removal:
-        # A person took it out of the queue: their decision stays in force through the hold label
-        # that auto-merge-deps.yml honours too, not through a clock.
-        if dry_run:
-            return "skip", f"removed by a person; would label {PERSON_LABEL} (remove the label to allow merging)"
-        try:
-            run(["gh", "api", "-X", "POST", f"repos/{owner}/{repo}/issues/{number}/labels",
-                 "-f", f"labels[]={PERSON_LABEL}"])
-        except Unreadable as error:
-            return "error", f"removed by a person, but labelling it {PERSON_LABEL} failed: {error}"
-        return "skip", f"removed by a person; labelled {PERSON_LABEL} (remove the label to allow merging)"
+        return "skip", removal
 
     pages = read_with_retries(programs.checks_query, {"owner": owner, "repo": repo, "number": number}, paginate=True)
     stability = stability_state(pages)
