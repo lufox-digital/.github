@@ -580,31 +580,36 @@ class DecisionTest(unittest.TestCase):
                 if code_expected:
                     self.assertIn("error - the enqueue call succeeded but the pull request is not in the queue", output)
 
-    def test_an_error_for_this_pull_request_is_a_skip_whatever_its_wording(self):
+    def test_an_unprocessable_error_or_a_known_wording_is_a_skip(self):
         enqueue = ["enqueuePullRequest"]
         for source, errors in (
                 ("Spoken-Margins/spoken-margins-native#5162 (type and text as the reporter quoted them)",
                  [{"type": "UNPROCESSABLE", "path": enqueue,
                    "message": 'Pull request Required status check "merge policy" is expected.'}]),
-                ("Aiden-HQ/AidenHQ#3187 (text only; no type or path was quoted, so the mutation's path is assumed)",
-                 [{"path": enqueue, "message": "This pull request is part of a stack and must be enqueued using the "
-                                               "asynchronous merge REST API."}]),
                 ("an unknown wording of the type UNPROCESSABLE, as for unresolved conversations",
                  [{"type": "UNPROCESSABLE", "message": "Something GitHub has not worded this way before."}]),
-                ("an unknown wording on the mutation's path",
-                 [{"path": enqueue, "message": "Quite another sentence."}])):
+                ("a known wording without a type",
+                 [{"path": enqueue, "message": "Pull request is not mergeable"}])):
             with self.subTest(source):
                 code, output, calls = run_script(scenario(enqueue_error=errors))
                 self.assertEqual(code, 0, output)
                 self.assertIn(f"{ORG}/example#1: skip - enqueue refused: " + errors[0]["message"][:40], output)
                 self.assertEqual(changes(calls), ["enqueue"], output)
 
-    def test_permission_authentication_and_rate_errors_stay_errors_even_on_the_mutation_path(self):
+    def test_any_other_error_stays_an_error_even_on_the_mutation_path(self):
         enqueue = ["enqueuePullRequest"]
-        for errors in ([{"type": "FORBIDDEN", "path": enqueue, "message": "Quite another sentence."}],
+        for errors in ([{"type": "INTERNAL", "path": enqueue, "message": "Something went wrong"}],
+                       [{"path": enqueue, "message": "Quite another sentence."}],
+                       [{"type": "NOT_FOUND", "path": enqueue, "message": "Quite another sentence."}],
+                       # Aiden-HQ/AidenHQ#3187 quoted this text without a type: unknown, so an error.
+                       [{"path": enqueue, "message": "This pull request is part of a stack and must be enqueued "
+                                                     "using the asynchronous merge REST API."}],
+                       [{"type": "FORBIDDEN", "path": enqueue, "message": "Quite another sentence."}],
                        [{"type": "INSUFFICIENT_SCOPES", "path": enqueue, "message": "Quite another sentence."}],
                        [{"type": "RATE_LIMITED", "path": enqueue, "message": "Quite another sentence."}],
                        [{"type": "UNAUTHORIZED", "message": "Quite another sentence."}],
+                       # A fault type wins over a wording that alone would be a refusal.
+                       [{"type": "FORBIDDEN", "path": enqueue, "message": "Pull request is not mergeable"}],
                        [{"type": "UNPROCESSABLE", "path": enqueue, "message": "Resource not accessible by integration"}],
                        [{"path": enqueue, "message": "You have exceeded a secondary rate limit"}]):
             with self.subTest(errors[0]):

@@ -130,9 +130,10 @@ cap or when a page fails; a result shorter than the counts of its first and last
 is a `::warning::` naming all three numbers, and the pull requests found are decided
 (a missed one waits for the next run); one pull request that raises an unexpected
 exception is an error of its own and the rest are still decided. Only a refusal about the pull request's own
-state is a skip at the enqueue: a GraphQL error of type UNPROCESSABLE, any error on the
-enqueue mutation's path, or a known wording, whatever its text. Permission, authentication,
-rate-limit and transport errors, the missing Workflows permission included, fail the run. Tests: `scripts/test_central_queue.py`.
+state is a skip at the enqueue: a GraphQL error of type UNPROCESSABLE, or an error
+whose message matches a known wording. Every other error fails the run: INTERNAL,
+NOT_FOUND and untyped errors, permission, authentication, rate-limit and transport errors,
+the missing Workflows permission included. Tests: `scripts/test_central_queue.py`.
 
 ## Release version check
 

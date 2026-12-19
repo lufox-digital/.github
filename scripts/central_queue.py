@@ -81,7 +81,6 @@ FAULT = re.compile(r"HTTP [45]\d\d|\brate limit|\babuse\b|\bnot accessible\b|\bb
 WORKFLOWS = re.compile(r"refusing to allow an? (GitHub )?(App|OAuth App)\b|without .workflows. permission", re.IGNORECASE)
 # GitHub's search returns at most 1000 results, however many it counts.
 SEARCH_LIMIT = 1000
-ENQUEUE_FIELD = "enqueuePullRequest"
 # Types of a GraphQL error that are about the caller, never about the pull request. Only NOT_FOUND
 # was measured here (a read of a bad id); the names below are the ones GitHub is reported to use, and
 # FAULT's wordings stay as the second net.
@@ -138,10 +137,10 @@ class Unreadable(Exception):
 
 
 class Refused(Unreadable):
-    """GitHub refused the call for a reason that lies in this pull request: an error of
-    type UNPROCESSABLE, any error on the enqueue mutation's path, or a wording of REFUSAL.
-    Anything else that makes a call fail is a fault of the run: a missing permission, a
-    rate limit, a bad credential, a server or transport error."""
+    """GitHub refused the call for a reason that lies in this pull request: an error of type
+    UNPROCESSABLE or a message that matches REFUSAL. Every other error is a fault of the run,
+    INTERNAL, NOT_FOUND and untyped ones included, as are a missing permission, a rate limit,
+    a bad credential and a server or transport error."""
 
 
 def graphql_errors(output: str) -> list[dict]:
@@ -167,11 +166,10 @@ def run(command: list[str], stdin: str | None = None) -> str:
         errors = graphql_errors(result.stdout)
         if FAULT.search(message) or any(e.get("type") in FAULT_TYPES for e in errors):
             raise Unreadable(message)
-        # gh prints the whole answer on stdout when GraphQL returned errors. One for this pull
-        # request is its state, whatever the wording: the next run asks again.
-        for_this_request = any(e.get("type") == "UNPROCESSABLE" or (e.get("path") or [None])[0] == ENQUEUE_FIELD
-                               for e in errors)
-        if for_this_request or REFUSAL.search(message):
+        # gh prints the whole answer on stdout when GraphQL returned errors. Only type UNPROCESSABLE
+        # or a wording of REFUSAL is this pull request's state, whatever the rest of the text says;
+        # the next run asks again. INTERNAL, NOT_FOUND and untyped errors stay errors.
+        if any(e.get("type") == "UNPROCESSABLE" for e in errors) or REFUSAL.search(message):
             texts = [e["message"] for e in errors if isinstance(e.get("message"), str)]
             raise Refused("; ".join(texts) if texts else message.split(": ", 1)[-1].removeprefix("gh: "))
         raise Unreadable(message)
