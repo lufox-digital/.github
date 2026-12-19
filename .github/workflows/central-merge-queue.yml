@@ -45,8 +45,10 @@ jobs:
     # The scheduled runs of a fork would fail on the missing org secrets.
     if: github.repository == 'lufox-digital/.github'
     runs-on: ubuntu-latest
-    # The script stops starting new pull requests after 15 minutes
-    # (CENTRAL_QUEUE_MAX_MINUTES) and every call times out after 90 seconds.
+    # The script's deadline is 15 minutes (CENTRAL_QUEUE_MAX_MINUTES): before every
+    # call it checks the time left, stops cleanly when under 30 seconds remain, and
+    # caps the call's timeout (90 seconds at most) at the time left. The 5 minutes
+    # above the deadline are for the steps around the script.
     timeout-minutes: 20
     # Two runs never overlap: a run that is still going when the next one is
     # due makes that one wait, and only the newest waiting run is kept.

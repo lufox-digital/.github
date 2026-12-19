@@ -138,6 +138,16 @@ mutation($id: ID!, $oid: GitObjectID!) {
 """
 
 
+class OutOfTime(Exception):
+    """The run's deadline is too near to start another call."""
+
+
+# Set by main(): the time.monotonic() value at which the run must be over, and the least time a new
+# call needs. A call that could not finish in the remaining time is not started.
+DEADLINE: float | None = None
+MINIMUM_REMAINING_SECONDS = 30
+
+
 class Unreadable(Exception):
     """A call failed or answered something that is not the expected shape."""
 
@@ -158,9 +168,14 @@ def graphql_errors(output: str) -> list[dict]:
 
 
 def run(command: list[str], stdin: str | None = None) -> str:
+    timeout = CALL_TIMEOUT_SECONDS
+    if DEADLINE is not None:
+        remaining = DEADLINE - time.monotonic()
+        if remaining < MINIMUM_REMAINING_SECONDS:
+            raise OutOfTime(f"{remaining:.0f} seconds left before the deadline")
+        timeout = min(timeout, remaining)
     try:
-        result = subprocess.run(command, input=stdin, capture_output=True, text=True,
-                                timeout=CALL_TIMEOUT_SECONDS)
+        result = subprocess.run(command, input=stdin, capture_output=True, text=True, timeout=timeout)
     except (subprocess.TimeoutExpired, OSError) as error:
         raise Unreadable(f"{command[0]}: {error}") from error
     if result.returncode != 0:
@@ -264,6 +279,11 @@ def calls_controller(text: str) -> bool:
         document = json.loads(run(["yq", "-o=json", ".", "-"], stdin=text))
     except json.JSONDecodeError as error:
         raise Unreadable(f"a workflow that names the controller is no JSON after yq: {error}") from error
+
+    triggers = document.get("on") if isinstance(document, dict) else None
+    if triggers == "workflow_call" or triggers == ["workflow_call"] or (
+            isinstance(triggers, dict) and set(triggers) == {"workflow_call"}):
+        return False  # a reusable definition, such as the controller's own workflow, calls nothing
 
     def walk(node: object) -> bool:
         if isinstance(node, dict):
@@ -477,12 +497,12 @@ def judge(programs: Programs, owner: str, repo: str, number: int, pr: dict) -> t
 
 def evaluate(programs: Programs, owner: str, repo: str, number: int, dry_run: bool) -> tuple[str, str]:
     """Return (decision, reason). Decisions: enqueue, would enqueue, skip, error."""
-    pr = read_pull_request(owner, repo, number)
-    if not pr:
-        return "skip", "the pull request is gone"
     why_not_here = programs.repository_skip(owner, repo)
     if why_not_here:
         return "skip", why_not_here
+    pr = read_pull_request(owner, repo, number)
+    if not pr:
+        return "skip", "the pull request is gone"
     verdict, green, state = judge(programs, owner, repo, number, pr)
     if verdict == "skip":
         return "skip", green
@@ -553,29 +573,46 @@ def main(argv: list[str]) -> int:
     if not args.org:
         print("::error::No organisation: pass --org or set CENTRAL_QUEUE_ORG.")
         return 1
-    deadline = time.monotonic() + args.max_minutes * 60
+    global DEADLINE
+    DEADLINE = time.monotonic() + args.max_minutes * 60
 
     try:
         programs = Programs()
         found = candidates(args.org)
+        # The repository-level decision comes before any read of a pull request; it is cached.
+        for owner_repo in sorted({n["repository"]["nameWithOwner"] for n in found if n["isMergeQueueEnabled"]}):
+            try:
+                programs.repository_skip(*owner_repo.split("/", 1))
+            except Unreadable:
+                pass  # kept in the cache and reported for each of its pull requests below
     except Unreadable as error:
         print(f"::error::Could not list the open Renovate pull requests: {error}")
         return 1
+    except OutOfTime as error:
+        print(f"::warning::The run ran out of time before it listed anything ({error}); the next run starts again.")
+        return 1
     print(f"{len(found)} open Renovate pull request(s) in {args.org}" + (" (dry run)" if args.dry_run else ""))
+
+    # A deadline cut drops the tail of the order, so the start moves with every run.
+    ordered = sorted(found, key=lambda n: (n["repository"]["nameWithOwner"], n["number"]))
+    run_number = os.environ.get("GITHUB_RUN_NUMBER", "")
+    start = (int(run_number) % len(ordered)) if run_number.isdigit() and ordered else 0
+    ordered = ordered[start:] + ordered[:start]
+    print(f"Starting at index {start} of {len(ordered)}" + (f" (run {run_number})" if run_number else ""))
 
     counts: dict[str, int] = {}
     unfinished = 0
-    for index, node in enumerate(sorted(found, key=lambda n: (n["repository"]["nameWithOwner"], n["number"]))):
+    for index, node in enumerate(ordered):
         name = f"{node['repository']['nameWithOwner']}#{node['number']}"
-        if time.monotonic() >= deadline:
-            unfinished = len(found) - index
-            break
         if not node["isMergeQueueEnabled"]:
             decision, reason = "skip", f"base branch {node['baseRefName']} has no merge queue"
         else:
             owner, repo = node["repository"]["nameWithOwner"].split("/", 1)
             try:
                 decision, reason = evaluate(programs, owner, repo, node["number"], args.dry_run)
+            except OutOfTime:
+                unfinished = len(ordered) - index
+                break
             except Unreadable as error:
                 decision, reason = "error", f"unreadable: {error}"
             except Exception as error:  # noqa: BLE001 - one pull request must not end the run for the rest
@@ -585,7 +622,7 @@ def main(argv: list[str]) -> int:
 
     print("Summary: " + (", ".join(f"{n} {d}" for d, n in sorted(counts.items())) or "nothing to do"))
     if unfinished:
-        print(f"::warning::The run ran out of time after {args.max_minutes:g} minutes; {unfinished} pull request(s) wait for the next run.")
+        print(f"::warning::The run ran out of time ({args.max_minutes:g} minutes, the last 30 seconds kept free); {unfinished} pull request(s) wait for the next run.")
     return 1 if counts.get("error") or unfinished else 0
 
 

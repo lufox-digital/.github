@@ -341,6 +341,104 @@ class DecisionTest(unittest.TestCase):
         self.assertEqual(code, 1, output)
         self.assertIn("example#1: error - unreadable: ", output)
 
+    def test_the_real_workflows_of_this_repository_are_not_skipped(self):
+        # dependency-merge-controller.yml here is the reusable definition (on: workflow_call only) and
+        # passes observe-only through from its inputs: it is no call. Fed through the script as the
+        # workflows of lufox-digital/.github, the whole directory of this checkout gives no skip.
+        folder = pathlib.Path(__file__).resolve().parent.parent / ".github/workflows"
+        files = {p.name: p.read_text() for p in folder.iterdir() if p.suffix in (".yml", ".yaml")}
+        self.assertIn("dependency-merge-controller.yml", files)
+        search = search_pages(candidate(1, repo=".github"))
+        code, output, calls = run_script(scenario(search=search, workflows=files), "--dry-run")
+        self.assertEqual(code, 0, output)
+        self.assertIn(f"{ORG}/.github#1: would enqueue - ", output)
+
+    def test_a_reusable_workflow_that_only_has_workflow_call_is_no_controller_call(self):
+        definition = (CONTROLLER + "").replace("jobs:", "on:\n  workflow_call:\njobs:", 1)
+        with_push = definition.replace("  workflow_call:\n", "  workflow_call:\n  push:\n")
+        for name, text, skipped in (("workflow_call only", definition, False),
+                                    ("workflow_call and push", with_push, True)):
+            with self.subTest(name):
+                code, output, calls = run_script(scenario(workflows={"auto-merge.yml": CALLER, "c.yml": text}), "--dry-run")
+                self.assertEqual(code, 0, output)
+                self.assertEqual("repository uses dependency-merge-controller" in output, skipped, output)
+
+    def test_the_repository_decision_comes_before_any_pull_request_read_and_the_start_rotates(self):
+        search = search_pages(candidate(1), candidate(2), candidate(3), candidate(4, repo="other"))
+        code, output, calls = run_script(scenario(search=search), "--dry-run", env={"GITHUB_RUN_NUMBER": "6"})
+        self.assertEqual(code, 0, output)
+        kinds_seen = kinds(calls)
+        self.assertLess(max(i for i, k in enumerate(kinds_seen) if k == "workflows"),
+                        min(i for i, k in enumerate(kinds_seen) if k == "read"), kinds_seen)
+        # sorted: example#1, example#2, example#3, other#4; run 6 of 4 starts at index 2
+        self.assertIn("Starting at index 2 of 4 (run 6)", output)
+        order = [line.split(":")[0] for line in output.splitlines() if ": would enqueue" in line]
+        self.assertEqual(order, [f"{ORG}/example#3", f"{ORG}/other#4", f"{ORG}/example#1", f"{ORG}/example#2"])
+        # without a run number the order is the sorted one
+        code, output, calls = run_script(scenario(search=search), "--dry-run", env={"GITHUB_RUN_NUMBER": ""})
+        self.assertIn("Starting at index 0 of 4", output)
+        order = [line.split(":")[0] for line in output.splitlines() if ": would enqueue" in line]
+        self.assertEqual(order[0], f"{ORG}/example#1")
+
+    def load_module(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("central_queue_deadline", SCRIPT)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    def test_a_call_is_capped_at_the_time_left_and_not_started_under_thirty_seconds(self):
+        import unittest.mock
+        module = self.load_module()
+        seen = []
+
+        class Done:
+            returncode, stdout, stderr = 0, "ok", ""
+
+        def fake(command, **kwargs):
+            seen.append(kwargs["timeout"])
+            return Done()
+
+        with unittest.mock.patch.object(module.subprocess, "run", fake):
+            module.DEADLINE = None
+            self.assertEqual(module.run(["gh"]), "ok")
+            self.assertEqual(seen[-1], module.CALL_TIMEOUT_SECONDS)
+            module.DEADLINE = module.time.monotonic() + 1000
+            module.run(["gh"])
+            self.assertEqual(seen[-1], module.CALL_TIMEOUT_SECONDS)
+            module.DEADLINE = module.time.monotonic() + 45
+            module.run(["gh"])
+            self.assertLessEqual(seen[-1], 45)
+            self.assertGreater(seen[-1], 40)
+            before = len(seen)
+            module.DEADLINE = module.time.monotonic() + 29
+            with self.assertRaises(module.OutOfTime):
+                module.run(["gh"])
+            self.assertEqual(len(seen), before, "a call was started with under 30 seconds left")
+
+    def test_a_pull_request_that_runs_out_of_time_mid_decision_ends_the_run_with_unfinished(self):
+        module = self.load_module()
+        search = search_pages(candidate(1), candidate(2), candidate(3))
+        calls = []
+
+        def evaluate(programs, owner, repo, number, dry_run):
+            calls.append(number)
+            if number == 2:
+                raise module.OutOfTime("12 seconds left")
+            return "skip", "x"
+
+        module.candidates = lambda org: [n for page in search for n in page["data"]["search"]["nodes"]]
+        module.Programs = lambda: type("P", (), {"repository_skip": lambda self, o, r: None})()
+        module.evaluate = evaluate
+        import contextlib, io
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = module.main(["--org", ORG, "--dry-run"])
+        self.assertEqual(code, 1)
+        self.assertEqual(calls, [1, 2])
+        self.assertIn("2 pull request(s) wait for the next run", out.getvalue())
+        self.assertIn(f"{ORG}/example#1: skip - x", out.getvalue())
+
     def test_a_repository_without_a_caller_of_auto_merge_deps_is_skipped(self):
         for name, files in (
                 ("no workflows with a call", {"ci.yml": "jobs:\n  t:\n    uses: lufox-digital/.github/.github/workflows/node-ci.yml@main\n"}),
@@ -950,8 +1048,7 @@ class ListingTest(unittest.TestCase):
         code, output, calls = run_script(scn, "--max-minutes", "0")
         self.assertEqual(code, 1, output)
         self.assertIn("ran out of time", output)
-        self.assertIn("2 pull request(s) wait", output)
-        self.assertEqual(kinds(calls), ["search"])
+        self.assertEqual(kinds(calls), [], "no call is started with no time left")
 
     def test_a_missing_organisation_is_an_error(self):
         code, output, calls = run_script(scenario(), env={"CENTRAL_QUEUE_ORG": ""})
