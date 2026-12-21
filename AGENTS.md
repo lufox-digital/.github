@@ -115,10 +115,8 @@ are read from `auto-merge-deps.yml`, not copied. A pull request without a
 with the org App behind `PROJECT_APP_ID`, which needs Contents, Pull
 requests and Workflows write (a pull request that changes `.github/workflows`
 is refused for a token without Workflows) and Checks and Statuses read on all
-repositories; the mint step asks for exactly these five. While the installation lacks one of them the job is
-inactive: a second mint without the two read permissions tells that refusal from
-a broken App, and the run prints one warning and ends green without reading
-anything; when that mint fails too, the job fails. Pull requests with a review
+repositories; the mint step asks for exactly these five. A refused mint fails
+the run, because without the token nothing is read or enqueued. Pull requests with a review
 that asks for changes are skipped. So is one the merge queue removed: for any reason but a person's it waits
 until 24 hours after the latest removal and is then tried once more, so a real failing
 merge_group check costs one merge-group run per day, and a new head that Renovate

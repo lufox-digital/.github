@@ -1159,35 +1159,14 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(self.run_step("true"), "python3 scripts/central_queue.py --dry-run")
         self.assertEqual(self.run_step("false"), "python3 scripts/central_queue.py")
 
-    def test_a_missing_read_permission_makes_a_run_warn_once_and_exit_green(self):
-        steps = {s["name"]: s for s in json.loads(workflow(".jobs.enqueue.steps | to_json"))}
-        mint = steps["Mint organisation token"]
-        self.assertIs(mint["continue-on-error"], True)
-        probe = steps["Check that the App can mint at all"]
-        self.assertEqual(probe["if"], "steps.app-token.outcome != 'success'")
-        self.assertIs(probe["continue-on-error"], True)
-        # Only the two permissions the installation has: if this mint works, the refusal above was
-        # about the read permissions and not about the key, the installation or GitHub.
-        self.assertEqual(sorted(probe["with"]), ["client-id", "owner", "permission-contents",
-                                                  "permission-pull-requests", "permission-workflows", "private-key"])
-        self.assertEqual(probe["with"]["permission-workflows"], "write")
-        report = steps["Report the missing App permissions"]
-        self.assertEqual(report["if"], "steps.app-token.outcome != 'success' && steps.probe.outcome == 'success'")
-        self.assertTrue(report["run"].startswith("echo \"::warning::"))
-        for name in ("checks: read", "statuses: read"):
-            self.assertIn(name, report["run"])
-        self.assertNotIn("exit 1", report["run"])
-        fail = steps["Fail when the App cannot mint at all"]
-        self.assertEqual(fail["if"], "steps.app-token.outcome != 'success' && steps.probe.outcome != 'success'")
-        self.assertIn("exit 1", fail["run"])
-        self.assertEqual(steps["Decide and enqueue"]["if"], "steps.app-token.outcome == 'success'")
-
-    def test_the_report_and_the_failure_steps_do_what_they_say(self):
-        for name, code in (("Report the missing App permissions", 0), ("Fail when the App cannot mint at all", 1)):
-            result = subprocess.run(["bash", "-c", workflow('.jobs.enqueue.steps[] | select(.name == "%s") | .run' % name)],
-                                    capture_output=True, text=True)
-            self.assertEqual(result.returncode, code, result.stdout + result.stderr)
-            self.assertRegex(result.stdout, r"^::(warning|error)::")
+    def test_a_failed_mint_fails_the_run(self):
+        # Without the token the job reads and enqueues nothing, so no step may swallow a failure
+        # and the script step may not be skipped when an earlier step failed.
+        steps = json.loads(workflow(".jobs.enqueue.steps | to_json"))
+        self.assertEqual([s["name"] for s in steps if "continue-on-error" in s], [])
+        self.assertEqual([s["name"] for s in steps if "if" in s], [])
+        self.assertIsNone(json.loads(workflow(".jobs.enqueue | to_json")).get("continue-on-error"))
+        self.assertEqual([s.get("id") for s in steps if "create-github-app-token" in s.get("uses", "")], ["app-token"])
 
     def test_two_runs_never_overlap(self):
         self.assertEqual(workflow(".jobs.enqueue.concurrency.group"), "central-merge-queue")
