@@ -17,8 +17,8 @@
 # the installation can see and asks for exactly five permissions: contents and
 # pull-requests write (enqueue and clearing an armed request), workflows write
 # (a pull request that changes .github/workflows is refused for a token without
-# it) and checks and statuses read (the check list). While the installation
-# lacks the two read permissions the job is inactive: see the mint steps below.
+# it) and checks and statuses read (the check list). A failed mint fails the
+# run: without the token the job reads and enqueues nothing.
 #
 # workflow_dispatch defaults to a dry run: it prints the decision for every
 # pull request and changes nothing.
@@ -70,16 +70,11 @@ jobs:
         with:
           persist-credentials: false
 
-      # The installation has no Checks and no Statuses permission yet (#639), so the
-      # mint below is refused until the owner grants them. Until then the job must
-      # not go red twice an hour: a refusal is told apart from a broken App by a
-      # second mint with the two permissions the installation does have. When that
-      # one works, the refusal was about the read permissions, and the run prints
-      # one warning and ends green without reading or changing anything. When it
-      # fails too, the key, the installation or GitHub is at fault and the job fails.
+      # No continue-on-error: a refused mint (missing grant, bad key, installation
+      # gone, GitHub fault) means nothing is read or enqueued, so the run fails and
+      # the action's error names the cause.
       - name: Mint organisation token
         id: app-token
-        continue-on-error: true
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ secrets.PROJECT_APP_ID }}
@@ -93,36 +88,7 @@ jobs:
           permission-checks: read
           permission-statuses: read
 
-      - name: Check that the App can mint at all
-        id: probe
-        if: steps.app-token.outcome != 'success'
-        continue-on-error: true
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
-        with:
-          client-id: ${{ secrets.PROJECT_APP_ID }}
-          private-key: ${{ secrets.PROJECT_APP_PRIVATE_KEY }}
-          owner: ${{ github.repository_owner }} # zizmor: ignore[github-app] -- the point of this job
-          permission-contents: write
-          permission-pull-requests: write
-          permission-workflows: write
-
-      - name: Report the missing App permissions
-        if: steps.app-token.outcome != 'success' && steps.probe.outcome == 'success'
-        run: >-
-          echo "::warning::The merge App could not be issued a token with checks: read and
-          statuses: read, but one with contents: write and pull-requests: write could be issued
-          afterwards. One possible cause is that the installation lacks Checks (read) and/or
-          Statuses (read); a temporary GitHub or network fault is another. The central merge
-          queue job did nothing in this run; it read and changed nothing."
-
-      - name: Fail when the App cannot mint at all
-        if: steps.app-token.outcome != 'success' && steps.probe.outcome != 'success'
-        run: >-
-          echo "::error::The merge App could not be issued any token, not even without the read
-          permissions: check PROJECT_APP_ID, PROJECT_APP_PRIVATE_KEY and the installation." && exit 1
-
       - name: Decide and enqueue
-        if: steps.app-token.outcome == 'success'
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           CENTRAL_QUEUE_ORG: ${{ github.repository_owner }}
