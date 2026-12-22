@@ -39,7 +39,8 @@ if not files:
     print("\nNo results to report.")
     sys.exit(0)
 if "--output" in args:
-    pathlib.Path(args[args.index("--output") + 1]).write_text(json.dumps({"go_module": "m", "files": files}))
+    pathlib.Path(args[args.index("--output") + 1]).write_text(json.dumps({
+        "go_module": "m", "files": files, "mutator_statistics": {"arithmetic_base": sum(len(f["mutations"]) for f in files)}}))
 killed = sum(m["status"] == "KILLED" for f in files for m in f["mutations"])
 lived = sum(m["status"] == "LIVED" for f in files for m in f["mutations"])
 print(f"Killed: {killed}, Lived: {lived}, Not covered: 0")
@@ -176,6 +177,7 @@ class ShardTest(unittest.TestCase):
         merged = json.loads((self.tmp / "mutation-report.json").read_text())
         self.assertEqual((merged["mutants_killed"], merged["mutants_lived"], merged["mutants_not_covered"]), (23, 4, 5))
         self.assertEqual(len(merged["files"]), 5)
+        self.assertEqual(merged["mutator_statistics"], {"arithmetic_base": 32})
 
     def test_a_missing_shard_report_or_mutant_fails_the_score(self):
         self.checkout({"a.go": (9, 1), "b.go": (8, 0)})

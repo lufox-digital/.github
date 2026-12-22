@@ -61,9 +61,9 @@ on:
         type: boolean
         default: true
       gremlins-version:
-        description: "Gremlins CLI version to install (go install tag)."
+        description: "Gremlins CLI version to install: a commit or a tag for go install. The default is the commit of v0.6.0."
         type: string
-        default: "v0.6.0"
+        default: "e05b1d47b8c55748e50abc28ff6b132c536bacca" # v0.6.0
       score-threshold:
         description: "Mutation-score threshold (percent). Used for the PR comment emoji / warning — does not fail the job."
         type: number
@@ -149,9 +149,8 @@ jobs:
 
       - name: Install Gremlins
         env:
-          GREMLINS_VERSION: ${{ inputs.gremlins-version }}
-        run: |
-          go install "github.com/go-gremlins/gremlins/cmd/gremlins@${GREMLINS_VERSION}"
+          GREMLINS_TARGET: github.com/go-gremlins/gremlins/cmd/gremlins@${{ inputs.gremlins-version }}
+        run: go install "$GREMLINS_TARGET"
 
       - name: Set up Bun
         if: ${{ inputs.setup-bun }}
@@ -268,9 +267,8 @@ jobs:
 
       - name: Install Gremlins
         env:
-          GREMLINS_VERSION: ${{ inputs.gremlins-version }}
-        run: |
-          go install "github.com/go-gremlins/gremlins/cmd/gremlins@${GREMLINS_VERSION}"
+          GREMLINS_TARGET: github.com/go-gremlins/gremlins/cmd/gremlins@${{ inputs.gremlins-version }}
+        run: go install "$GREMLINS_TARGET"
 
       - name: Check the gremlins config keys
         env:
@@ -725,6 +723,7 @@ jobs:
           import sys
 
           files, module, seconds, missing = [], "", 0.0, []
+          statistics = collections.Counter()
           shards = json.loads(os.environ["SHARDS"])
           # A report is matched to its shard by the files it lists, not by its
           # folder: download-artifact leaves the folder out for a single artifact.
@@ -741,6 +740,7 @@ jobs:
               files += report["files"]
               module = report.get("go_module", module)
               seconds += report.get("elapsed_time", 0)
+              statistics.update(report.get("mutator_statistics", {}))
           if missing:
               sys.exit(1)
           count = collections.Counter(m["status"] for f in files for m in f["mutations"])
@@ -759,7 +759,8 @@ jobs:
               "go_module": module, "files": sorted(files, key=lambda f: f["file_name"]),
               "test_efficacy": efficacy, "mutations_coverage": coverage,
               "mutants_total": tested + not_viable, "mutants_killed": killed, "mutants_lived": lived,
-              "mutants_not_viable": not_viable, "mutants_not_covered": uncovered, "elapsed_time": seconds}))
+              "mutants_not_viable": not_viable, "mutants_not_covered": uncovered, "elapsed_time": seconds,
+              "mutator_statistics": statistics}))
           line = f"**Mutation Score:** {efficacy:.2f}%" if tested else (
               "**Mutation Score:** not measured, no mutant was killed or survived")
           text = (f"## Mutation Testing Results\n\n{line}\n\n"
