@@ -69,15 +69,20 @@ case "$*" in
     [ "$n" -le "$total" ] || n=$total
     cat "$d/poll-$n.json" ;;
   "api repos/"*"/rules/branches/"*) cat "$d/rules.json" 2>/dev/null || echo '[]' ;;
-  "api repos/"*) echo '{"allow_squash_merge":false,"allow_merge_commit":true,"allow_auto_merge":false}' ;;
+  "api repos/"*) cat "$d/repo.json" 2>/dev/null || echo '{"allow_squash_merge":false,"allow_merge_commit":true,"allow_auto_merge":false}' ;;
   "pr view "*isInMergeQueue*)
     # The real gh refuses this field: `Unknown JSON field: "isInMergeQueue"`.
     echo 'Unknown JSON field: "isInMergeQueue"' >&2; exit 1 ;;
+  "pr view "*" --json labels "*)
+    [ ! -e "$d/labels.fail" ] || { echo "HTTP 502" >&2; exit 1; }
+    prog=""; prev=""
+    for a in "$@"; do [ "$prev" = "--jq" ] && prog="$a"; prev="$a"; done
+    jq -r "$prog" "$d/labels.json" ;;
   "pr view "*) echo false ;;
   "pr merge --disable-auto "*)
     echo "$* after poll $(cat "$d/graphql.count")" >> "$d/merges"
     [ ! -e "$d/disable.fail" ] || exit 1 ;;
-  "pr merge "*) echo "$* after poll $(cat "$d/graphql.count")" >> "$d/merges" ;;
+  "pr merge "*) echo "$* after poll $(cat "$d/graphql.count" 2>/dev/null || echo 0)" >> "$d/merges" ;;
   *) echo "unexpected gh call: $*" >&2; exit 2 ;;
 esac
 """
@@ -158,12 +163,13 @@ def select(pages):
                                      check=True, capture_output=True, text=True).stdout)
 
 
-def gate(polls, rules=None, readback=None, fail=()):
+def gate(polls, rules=None, readback=None, fail=(), labels=(), repo=None):
     """Run the step script; return (exit code, output, merge calls, polls made).
 
     `rules` is the base branch's rule list, `readback` the pull request as
     the GraphQL read-back returns it after the merge call (default: merged).
-    `fail` names stubbed calls that fail: "readback", "disable".
+    `fail` names stubbed calls that fail: "readback", "disable", "labels".
+    `labels` are the labels right before the merge, `repo` the repository settings.
     """
     script = yq(STEP + " | .run")
     env_block = json.loads(yq(STEP + " | .env | to_json"))
@@ -177,6 +183,9 @@ def gate(polls, rules=None, readback=None, fail=()):
         if rules is not None:
             (stubs / "rules.json").write_text(json.dumps(rules))
         (stubs / "readback.json").write_text(json.dumps(readback or MERGED))
+        (stubs / "labels.json").write_text(json.dumps({"labels": [{"name": n} for n in labels]}))
+        if repo is not None:
+            (stubs / "repo.json").write_text(json.dumps(repo))
         for name in fail:
             (stubs / f"{name}.fail").write_text("")
         env = {
@@ -339,6 +348,27 @@ class GateTest(unittest.TestCase):
         code, output, merges, polls = gate([empty])
         self.assertEqual((code, merges), (0, []), output)
         self.assertIn("No checks reported yet", output)
+
+    def test_a_hold_label_set_during_the_wait_stops_the_merge(self):
+        for label in ("deps-no-automerge", "deps-major"):
+            with self.subTest(label=label):
+                code, output, merges, polls = gate([load("t3x-nr-vault-478")], labels=("dependencies", label))
+                self.assertEqual((code, merges, polls), (0, [], 1), output)
+                self.assertIn("A hold label was set while this job ran", output)
+
+    def test_unreadable_labels_stop_the_merge(self):
+        code, output, merges, polls = gate([load("t3x-nr-vault-478")], fail=("labels",))
+        self.assertEqual((code, merges), (0, []), output)
+        self.assertIn("::warning::Could not read the labels before the merge", output)
+
+    def test_a_hold_label_stops_the_native_request_too(self):
+        native = {"rules": [{"type": "required_status_checks"}],
+                  "repo": {"allow_merge_commit": True, "allow_auto_merge": True}}
+        code, output, merges, polls = gate([load("t3x-nr-vault-478")], **native)
+        self.assertEqual((code, polls), (0, 0), output)
+        self.assertEqual(merges, ["pr merge --auto --merge https://github.com/lufox-digital/example/pull/1 after poll 0"])
+        code, output, merges, polls = gate([load("t3x-nr-vault-478")], labels=("deps-major",), **native)
+        self.assertEqual((code, merges, polls), (0, [], 0), output)
 
     def test_merge_is_read_back(self):
         code, output, merges, polls = gate([load("t3x-nr-vault-478")])

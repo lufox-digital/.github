@@ -250,6 +250,19 @@ class MainTest(Base):
         self.assertLess(writes.index(["api", "-X", "DELETE"]), writes.index(["api", "-X", "POST"]))
         self.assertTrue(any(c["args"][:2] == ["pr", "create"] for c in self.writes()))
 
+    def test_a_held_pull_request_is_not_replaced_by_one_without_the_label(self) -> None:
+        self.change_labeler()
+        for label in ("deps-no-automerge", "deps-major"):
+            with self.subTest(label=label):
+                self.log.unlink(missing_ok=True)
+                held = {**OWN_PR, "labels": [{"name": label}]}
+                self.branch([{"filename": ".github/old.yml", "status": "added", "sha": "abc"}], prs=(held,))
+                for extra in ((), ("--dry-run",)):
+                    r = self._run_script(*extra)
+                    self.assertEqual(r.returncode, 1, r.stderr)
+                    self.assertIn(f"https://x/pull/7 is held by label {label}", r.stderr)
+                self.assertEqual(self.writes(), [])
+
     def test_branch_already_carrying_the_change_is_left_alone(self) -> None:
         self.branch(self.change_labeler())
         r = self._run_script()

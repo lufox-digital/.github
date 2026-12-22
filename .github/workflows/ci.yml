@@ -93,6 +93,8 @@ jobs:
           persist-credentials: false
       - name: Check which pull requests the central merge queue job enqueues
         run: python3 -m unittest discover -s scripts -p 'test_central_queue.py' -v
+      - name: Check which held pull requests the sweep clears
+        run: python3 -m unittest discover -s scripts -p 'test_hold_sweep.py' -v
 
   markdown:
     name: Lint Markdown
