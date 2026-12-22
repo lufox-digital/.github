@@ -54,7 +54,7 @@ jobs:
   test:
     name: Test
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     permissions:
       contents: read
     outputs:
@@ -121,7 +121,9 @@ jobs:
           go-version-file: go.mod
 
       - name: Run tests
-        run: go test -race -v ./...
+        # Go stops a test binary after 10 minutes by default; go-cron's suite
+        # under the race detector takes about that long on a hosted runner.
+        run: go test -race -v -timeout=20m ./...
 
   release:
     name: Create Release
