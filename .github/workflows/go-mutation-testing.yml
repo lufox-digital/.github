@@ -1,7 +1,8 @@
 # Reusable "Go mutation testing" workflow — runs gremlins against a Go
 # repository to measure test-suite effectiveness. Can operate in two modes:
 #
-#   - full mode:      mutate every file (slow; use on schedules / dispatch)
+#   - full mode:      mutate every file (slow; use on schedules / dispatch);
+#                     split into parallel jobs of mutants-per-job mutants
 #   - diff-only mode: mutate only files changed vs. the PR's base branch
 #                     (fast; use on pull_request events)
 #
@@ -67,6 +68,10 @@ on:
         description: "Mutation-score threshold (percent). Used for the PR comment emoji / warning — does not fail the job."
         type: number
         default: 60
+      mutants-per-job:
+        description: "Full mode only: split the run into jobs of at most this many covered mutants, by file. A run that fits stays in one job. Each job has the timeout of timeout-minutes. 0 keeps every run in one job."
+        type: number
+        default: 450
       setup-bun:
         description: "Install Bun before running pre-build-cmd."
         type: boolean
@@ -106,8 +111,136 @@ permissions:
   contents: read
 
 jobs:
+  # A full run costs the number of mutants times the run time of the tests, so
+  # it grows with the module until no job limit is long enough: go-cron holds
+  # 3132 mutants, and one job finishes about 920 of them in two hours. This job
+  # lists the mutants without running them and splits the files that hold them
+  # into jobs of at most mutants-per-job mutants each.
+  plan:
+    name: Plan mutation shards
+    if: ${{ !inputs.diff-only && inputs.mutants-per-job != 0 }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      shards: ${{ steps.plan.outputs.shards }}
+      count: ${{ steps.plan.outputs.count }}
+      mutants: ${{ steps.plan.outputs.mutants }}
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: audit
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          # Full history needed so `git diff BASE...HEAD` works in diff mode.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: ${{ inputs.go-version-file }}
+          cache: true
+
+      - name: Download Go modules
+        run: go mod download
+
+      - name: Install Gremlins
+        env:
+          GREMLINS_VERSION: ${{ inputs.gremlins-version }}
+        run: |
+          go install "github.com/go-gremlins/gremlins/cmd/gremlins@${GREMLINS_VERSION}"
+
+      - name: Set up Bun
+        if: ${{ inputs.setup-bun }}
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: ${{ inputs.bun-version }}
+
+      - name: Pre-build command
+        if: ${{ inputs.pre-build-cmd != '' }}
+        env:
+          PRE_BUILD_CMD: ${{ inputs.pre-build-cmd }}
+        run: |
+          # Strict mode: surface caller script errors instead of silently
+          # continuing into a run whose packages cannot compile.
+          bash -euo pipefail -c "$PRE_BUILD_CMD"
+
+      - name: Plan the shards
+        id: plan
+        env:
+          CONFIG_PATH: ${{ inputs.config-path }}
+          MUTANTS_PER_JOB: ${{ inputs.mutants-per-job }}
+        run: |
+          case "$MUTANTS_PER_JOB" in
+            ''|0|*[!0-9]*) echo "::error::mutants-per-job must be a whole number, got '$MUTANTS_PER_JOB'"; exit 1 ;;
+            *) ;;
+          esac
+          CONFIG_ARGS=()
+          if [ -f "$CONFIG_PATH" ]; then
+            CONFIG_ARGS=(--config="$CONFIG_PATH")
+          elif [ "$CONFIG_PATH" != ".gremlins.yaml" ]; then
+            echo "::error::config-path $CONFIG_PATH does not exist"
+            exit 1
+          fi
+          REPORT="$RUNNER_TEMP/mutation-plan.json"
+          rm -f "$REPORT"
+          gremlins unleash "${CONFIG_ARGS[@]}" --dry-run --output "$REPORT"
+          python3 - "$REPORT" "$MUTANTS_PER_JOB" >> "$GITHUB_OUTPUT" <<'PY'
+          import json
+          import pathlib
+          import sys
+
+          report, limit = pathlib.Path(sys.argv[1]), int(sys.argv[2])
+          # Without any mutant gremlins writes no report.
+          files = json.loads(report.read_text())["files"] if report.exists() else []
+          # Only a covered mutant costs a test run; a file that holds none still
+          # belongs to a shard, because its mutants count in the report.
+          cost = {f["file_name"]: sum(m["status"] == "RUNNABLE" for m in f["mutations"]) for f in files}
+          total = sum(cost.values())
+          shards = [[] for _ in range(max(1, -(-total // limit)))]
+          load = [0] * len(shards)
+          for name in sorted(cost, key=lambda n: (-cost[n], n)):
+              # The least loaded shard that still has room, else a new one.
+              target = min(range(len(shards)), key=lambda i: (load[i], i))
+              if load[target] and load[target] + cost[name] > limit:
+                  shards.append([])
+                  load.append(0)
+                  target = len(shards) - 1
+              shards[target].append(name)
+              load[target] += cost[name]
+          shards = [s for s in shards if s]
+          if len(shards) > 256:
+              sys.exit(f"::error::{len(shards)} shards, a matrix holds at most 256; raise mutants-per-job")
+          if len(shards) < 2:
+              shards = [[]]  # one job, no file list: gremlins mutates everything its config allows
+          for name, mutants in cost.items():
+              if mutants > limit:
+                  print(f"::warning::{name} holds {mutants} mutants, more than mutants-per-job ({limit}); "
+                        "one file is never split, so its job can run into timeout-minutes", file=sys.stderr)
+          for i, names in enumerate(shards, 1):
+              print(f"shard {i}: {sum(cost[n] for n in names) if names else total} mutants, {' '.join(names) or 'all files'}",
+                    file=sys.stderr)
+          matrix = [{"id": i, "of": len(shards), "files": names} for i, names in enumerate(shards, 1)]
+          print("shards=" + json.dumps(matrix, separators=(",", ":")))
+          print(f"count={len(shards)}")
+          print(f"mutants={sum(len(f['mutations']) for f in files)}")
+          PY
+
   mutation:
-    name: Mutation Testing
+    name: ${{ matrix.shard.of > 1 && format('Mutation Testing ({0}/{1})', matrix.shard.id, matrix.shard.of) || 'Mutation Testing' }}
+    needs: plan
+    if: ${{ !cancelled() && (needs.plan.result == 'success' || needs.plan.result == 'skipped') }}
+    strategy:
+      fail-fast: false
+      # The organisation has 20 concurrent jobs for all repositories.
+      max-parallel: 5
+      matrix:
+        shard: ${{ fromJSON(needs.plan.outputs.shards || '[{"id":1,"of":1,"files":[]}]') }}
     runs-on: ubuntu-latest
     timeout-minutes: ${{ inputs.timeout-minutes }}
     permissions:
@@ -256,8 +389,31 @@ jobs:
         if: ${{ !inputs.diff-only }}
         env:
           CONFIG_PATH: ${{ inputs.config-path }}
+          SHARD_FILES: ${{ toJSON(matrix.shard.files) }}
+          SHARD_LABEL: ${{ matrix.shard.of > 1 && format(' (shard {0} of {1})', matrix.shard.id, matrix.shard.of) || '' }}
         run: |
           echo "Running full mutation testing..."
+          # gremlins has no option that names the files to mutate, so a shard
+          # excludes every other one. --exclude-files replaces the list in the
+          # config; what that list excludes is in no shard and so excluded here.
+          SHARD_ARGS=()
+          if [ "$(printf '%s' "$SHARD_FILES" | jq length)" != 0 ]; then
+            python3 - > "$RUNNER_TEMP/shard-args" <<'PY'
+          import json
+          import os
+          import re
+
+          mine = set(json.loads(os.environ["SHARD_FILES"]))
+          for folder, _, names in os.walk("."):
+              for name in names:
+                  path = os.path.relpath(os.path.join(folder, name), ".")
+                  if path.endswith(".go") and not path.endswith("_test.go") and path not in mine:
+                      print("--exclude-files")
+                      print("^" + re.sub(r"([\\.+*?()|\[\]{}^$])", r"\\\1", path) + "$")
+          PY
+            mapfile -t SHARD_ARGS < "$RUNNER_TEMP/shard-args"
+            SHARD_ARGS+=(--output mutation-report.json)
+          fi
           # The default .gremlins.yaml is optional: without it gremlins runs
           # with its defaults. Passing --config for a missing file stops
           # gremlins with "initialization error" before it mutates anything.
@@ -275,7 +431,7 @@ jobs:
           # PIPESTATUS holds gremlins' status only directly after the pipe,
           # so -e is off for it instead of an `|| true` that would replace it.
           set +e
-          gremlins unleash "${CONFIG_ARGS[@]}" 2>&1 | tee mutation-output.txt
+          gremlins unleash "${CONFIG_ARGS[@]}" "${SHARD_ARGS[@]}" 2>&1 | tee mutation-output.txt
           echo "${PIPESTATUS[0]}" > gremlins-exit-code.txt
           set -e
           # Gremlins prints "Test efficacy: X.XX%" — extract the score.
@@ -306,7 +462,7 @@ jobs:
             SCORE_LINE="**Mutation Score:** ${SCORE}%"
           fi
           {
-            echo "## Mutation Testing Results"
+            echo "## Mutation Testing Results$SHARD_LABEL"
             echo ""
             echo "$SCORE_LINE"
             echo ""
@@ -442,7 +598,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: mutation-reports
+          name: ${{ matrix.shard.of > 1 && format('mutation-reports-{0}', matrix.shard.id) || 'mutation-reports' }}
           path: |
             mutation-report.json
             mutation-report.html
@@ -536,3 +692,85 @@ jobs:
                 body: body
               });
             }
+
+  score:
+    name: Mutation score
+    needs: [plan, mutation]
+    # Also after a failed shard, to say which one left no report.
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.count != '1' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: audit
+
+      - name: Download the shard reports
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: mutation-reports-*
+          path: reports
+
+      - name: Merge the shard reports
+        env:
+          SHARDS: ${{ needs.plan.outputs.shards }}
+          MUTANTS: ${{ needs.plan.outputs.mutants }}
+        run: |
+          python3 - <<'PY'
+          import collections
+          import json
+          import os
+          import pathlib
+          import sys
+
+          files, module, seconds, missing = [], "", 0.0, []
+          shards = json.loads(os.environ["SHARDS"])
+          for shard in shards:
+              path = pathlib.Path("reports") / f"mutation-reports-{shard['id']}" / "mutation-report.json"
+              if not path.is_file():
+                  missing.append(shard["id"])
+                  print(f"::error::shard {shard['id']} of {shard['of']} left no report; see its job")
+                  continue
+              report = json.loads(path.read_text())
+              files += report["files"]
+              module = report.get("go_module", module)
+              seconds += report.get("elapsed_time", 0)
+          if missing:
+              sys.exit(1)
+          count = collections.Counter(m["status"] for f in files for m in f["mutations"])
+          # The plan and the shards see the same source, so a different number
+          # means that a mutant was left out or ran twice.
+          if sum(count.values()) != int(os.environ["MUTANTS"]):
+              print(f"::error::the plan lists {os.environ['MUTANTS']} mutants and the shards report {sum(count.values())}")
+              sys.exit(1)
+          killed, lived, uncovered = count["KILLED"], count["LIVED"], count["NOT COVERED"]
+          timed_out, not_viable = count["TIMED OUT"], count["NOT VIABLE"]
+          tested = killed + lived
+          # The formulas of gremlins v0.6.0 (internal/report/report.go).
+          efficacy = killed / tested * 100 if tested else 0.0
+          coverage = tested / (tested + uncovered) * 100 if tested else 0.0
+          pathlib.Path("mutation-report.json").write_text(json.dumps({
+              "go_module": module, "files": sorted(files, key=lambda f: f["file_name"]),
+              "test_efficacy": efficacy, "mutations_coverage": coverage,
+              "mutants_total": tested + not_viable, "mutants_killed": killed, "mutants_lived": lived,
+              "mutants_not_viable": not_viable, "mutants_not_covered": uncovered, "elapsed_time": seconds}))
+          line = f"**Mutation Score:** {efficacy:.2f}%" if tested else (
+              "**Mutation Score:** not measured, no mutant was killed or survived")
+          text = (f"## Mutation Testing Results\n\n{line}\n\n"
+                  f"Killed: {killed}, lived: {lived}, timed out: {timed_out}, not viable: {not_viable}, "
+                  f"not covered: {uncovered}. {len(shards)} jobs.\n\nSee the full report in the artifacts.\n")
+          print(text)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+              summary.write(text)
+          PY
+
+      - name: Upload the merged report
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mutation-reports
+          path: mutation-report.json
+          retention-days: 30
+          if-no-files-found: error
