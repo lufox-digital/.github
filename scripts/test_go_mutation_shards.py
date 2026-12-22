@@ -20,6 +20,7 @@ GREMLINS_STUB = r"""#!/usr/bin/env python3
 import json, os, pathlib, re, sys
 args = sys.argv[1:]
 assert args[0] == "unleash", args
+pathlib.Path(os.environ["RUNNER_TEMP"], "gremlins-args").write_text(" ".join(args))
 mutants = json.loads(os.environ["STUB_MUTANTS"])
 skip = [re.compile(args[i + 1]) for i, a in enumerate(args) if a == "--exclude-files"]
 dry = "--dry-run" in args
@@ -111,6 +112,24 @@ class ShardTest(unittest.TestCase):
         self.assertEqual([s["files"] for s in shards if "big.go" in s["files"]], [["big.go"]])
         self.assertIn("::warning::big.go holds 25 mutants", result.stdout + result.stderr)
 
+    def test_no_job_exceeds_the_limit_when_the_sizes_do_not_divide_evenly(self):
+        self.checkout({f"{n}.go": (6, 0) for n in "abcde"})
+        _, shards, _ = self.plan()
+        self.assertEqual([len(s["files"]) for s in shards], [1] * 5)
+
+    def test_more_shards_than_a_matrix_holds_fail_the_plan(self):
+        self.checkout({f"f{n}.go": (1, 0) for n in range(257)})
+        result, shards, _ = self.plan("1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("a matrix holds at most 256", result.stdout + result.stderr)
+        self.assertIsNone(shards)
+
+    def test_the_plan_reads_the_config_of_the_caller(self):
+        self.checkout({"a.go": (4, 0)})
+        (self.repo / ".gremlins.yaml").write_text("unleash: {}\n")
+        self.plan()
+        self.assertIn("--config=.gremlins.yaml", (self.tmp / "gremlins-args").read_text())
+
     def test_a_failed_dry_run_or_a_bad_limit_fails_the_plan(self):
         self.checkout({"a.go": (4, 0)})
         for env, limit in (({"STUB_FAIL": "1"}, "10"), ({}, "x"), ({}, "-1"), ({"CONFIG_PATH": "missing.yaml"}, "10")):
@@ -118,6 +137,15 @@ class ShardTest(unittest.TestCase):
                 result, shards, _ = self.plan(limit, **env)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIsNone(shards)
+
+    def test_files_with_overlapping_names_stay_apart(self):
+        # go-cron holds spec.go and human/spec.go.
+        self.checkout({"spec.go": (9, 0), "human/spec.go": (8, 0), "spec.gox/b.go": (7, 0), "specxgo.go": (6, 0)})
+        _, shards, output = self.plan()
+        reports = self.run_shards(shards)
+        ran = [f["file_name"] for r in reports.glob("*/*.json") for f in json.loads(r.read_text())["files"]]
+        self.assertEqual(sorted(ran), sorted(self.mutants))
+        self.assertEqual(self.score(shards, output["mutants"])[0].returncode, 0)
 
     def run_shards(self, shards):
         reports = self.tmp / "reports"
@@ -162,6 +190,17 @@ class ShardTest(unittest.TestCase):
         self.assertIn("::error::shard 1 of 2 left no report", result.stdout)
         self.assertNotIn("Mutation Score", summary)
 
+    def test_a_single_uploaded_report_is_matched_to_its_shard(self):
+        self.checkout({"a.go": (9, 1), "b.go": (8, 0)})
+        _, shards, output = self.plan()
+        reports = self.run_shards(shards)
+        # What download-artifact leaves when only one artifact matches the pattern.
+        (reports / "mutation-reports-2/mutation-report.json").rename(reports / "mutation-report.json")
+        (reports / "mutation-reports-1/mutation-report.json").unlink()
+        result, _ = self.score(shards, output["mutants"])
+        self.assertIn("::error::shard 1 of 2 left no report", result.stdout)
+        self.assertNotIn("shard 2 of 2", result.stdout)
+
     def test_a_run_in_one_job_excludes_nothing(self):
         self.checkout({"a.go": (4, 0), "b.go": (6, 0)})
         (self.repo / ".gremlins.yaml").write_text("unleash: {}\n")
@@ -184,6 +223,19 @@ class JobGraphTest(unittest.TestCase):
         self.assertIn("|| '[{\"id\":1,\"of\":1,\"files\":[]}]'", mutation["strategy"]["matrix"]["shard"])
         self.assertIs(mutation["strategy"]["fail-fast"], False)
         self.assertRegex(mutation["name"], re.escape("|| 'Mutation Testing' }}") + "$")
+
+    def test_the_plan_reaches_the_shards_and_the_score(self):
+        plan, mutation, score = self.job("plan"), self.job("mutation"), self.job("score")
+        self.assertEqual(plan["outputs"], {k: "${{ steps.plan.outputs.%s }}" % k for k in ("shards", "count", "mutants")})
+        self.assertTrue(mutation["strategy"]["matrix"]["shard"].startswith("${{ fromJSON(needs.plan.outputs.shards || "))
+        steps = {s["name"]: s for s in mutation["steps"] + score["steps"]}
+        self.assertEqual(steps["Run mutation tests (full)"]["env"]["SHARD_FILES"], "${{ toJSON(matrix.shard.files) }}")
+        self.assertIn("format('mutation-reports-{0}', matrix.shard.id)", steps["Upload mutation reports"]["with"]["name"])
+        self.assertEqual(steps["Download the shard reports"]["with"], {"pattern": "mutation-reports-*", "path": "reports"})
+        self.assertEqual(steps["Merge the shard reports"]["env"], {
+            "SHARDS": "${{ needs.plan.outputs.shards }}", "MUTANTS": "${{ needs.plan.outputs.mutants }}"})
+        self.assertEqual(score["needs"], ["plan", "mutation"])
+        self.assertEqual(score["if"], "${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.count != '1' }}")
 
 
 if __name__ == "__main__":

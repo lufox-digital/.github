@@ -113,7 +113,7 @@ permissions:
 jobs:
   # A full run costs the number of mutants times the run time of the tests, so
   # it grows with the module until no job limit is long enough: go-cron holds
-  # 3132 mutants, and one job finishes about 920 of them in two hours. This job
+  # 3132 covered mutants, and one job finishes about 920 of them in two hours. This job
   # lists the mutants without running them and splits the files that hold them
   # into jobs of at most mutants-per-job mutants each.
   plan:
@@ -136,8 +136,6 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          # Full history needed so `git diff BASE...HEAD` works in diff mode.
-          fetch-depth: 0
           persist-credentials: false
 
       - name: Set up Go
@@ -728,13 +726,18 @@ jobs:
 
           files, module, seconds, missing = [], "", 0.0, []
           shards = json.loads(os.environ["SHARDS"])
+          # A report is matched to its shard by the files it lists, not by its
+          # folder: download-artifact leaves the folder out for a single artifact.
+          reports = {}
+          for path in pathlib.Path("reports").rglob("mutation-report.json"):
+              report = json.loads(path.read_text())
+              reports[frozenset(f["file_name"] for f in report["files"])] = report
           for shard in shards:
-              path = pathlib.Path("reports") / f"mutation-reports-{shard['id']}" / "mutation-report.json"
-              if not path.is_file():
+              report = reports.get(frozenset(shard["files"]))
+              if report is None:
                   missing.append(shard["id"])
                   print(f"::error::shard {shard['id']} of {shard['of']} left no report; see its job")
                   continue
-              report = json.loads(path.read_text())
               files += report["files"]
               module = report.get("go_module", module)
               seconds += report.get("elapsed_time", 0)
