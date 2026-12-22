@@ -60,10 +60,6 @@ on:
         description: "Post mutation results as a PR comment when running in diff-only mode on a pull_request event."
         type: boolean
         default: true
-      gremlins-version:
-        description: "Gremlins CLI version to install: a commit or a tag for go install. The default is the commit of v0.6.0."
-        type: string
-        default: "e05b1d47b8c55748e50abc28ff6b132c536bacca" # v0.6.0
       score-threshold:
         description: "Mutation-score threshold (percent). Used for the PR comment emoji / warning — does not fail the job."
         type: number
@@ -110,6 +106,9 @@ on:
 permissions:
   contents: read
 
+env:
+  GREMLINS_TARGET: github.com/go-gremlins/gremlins/cmd/gremlins@e05b1d47b8c55748e50abc28ff6b132c536bacca # v0.6.0
+
 jobs:
   # A full run costs the number of mutants times the run time of the tests, so
   # it grows with the module until no job limit is long enough: go-cron holds
@@ -148,8 +147,6 @@ jobs:
         run: go mod download
 
       - name: Install Gremlins
-        env:
-          GREMLINS_TARGET: github.com/go-gremlins/gremlins/cmd/gremlins@${{ inputs.gremlins-version }}
         run: go install "$GREMLINS_TARGET"
 
       - name: Set up Bun
@@ -266,8 +263,6 @@ jobs:
         run: go mod download
 
       - name: Install Gremlins
-        env:
-          GREMLINS_TARGET: github.com/go-gremlins/gremlins/cmd/gremlins@${{ inputs.gremlins-version }}
         run: go install "$GREMLINS_TARGET"
 
       - name: Check the gremlins config keys
@@ -279,7 +274,7 @@ jobs:
           # of .gremlins.yaml for eleven months: mocks were mutated, the mutator
           # list and the threshold never applied. The keys gremlins reads are
           # taken from the installed version's "unleash --help", so the check
-          # follows gremlins-version. A missing file is the run step's concern.
+          # follows GREMLINS_TARGET. A missing file is the run step's concern.
           [ -f "$CONFIG_PATH" ] || exit 0
           python3 - "$CONFIG_PATH" <<'PY'
           import json
