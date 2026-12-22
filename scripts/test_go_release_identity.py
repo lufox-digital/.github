@@ -161,7 +161,7 @@ fi
         library, app = WORKFLOWS["golib-create-release"], WORKFLOWS["release-go-app"]
         self.assertEqual(set(library["jobs"]), {"test", "release"})
         self.assertEqual(step("golib-create-release", "test", "Run tests")["run"].strip(),
-                         "go test -race -v ./...")
+                         "go test -race -v -timeout=20m ./...")
         for item in self.bind_steps():
             for key, context in (("EVENT_SHA", "sha"), ("EVENT_REF", "ref"),
                                  ("EVENT_REF_TYPE", "ref_type")):
