@@ -438,32 +438,43 @@ jobs:
             esac
           }
 
-          # A hold label set between the last read and the call that arms or
-          # enqueues: the run of that label may have looked at the queue before
-          # this pull request was in it. So the labels are read once more after
-          # that call. A read that fails says nothing about the labels.
+          # A hold label can be set between the last read and the merge call. The
+          # run of that label, in a caller that starts on `labeled`, may have
+          # looked at the queue before this pull request was in it. So the labels
+          # are read once more after the call. A read that fails says nothing
+          # about the labels.
           # shellcheck source=/dev/null
           . "$RUNNER_TEMP/clear-held.sh"
           clear_if_held_meanwhile() {
-            local json state="" hold attempt
+            local json state="" hold="" attempt
             for attempt in 1 2 3 4; do
-              if json=$(gh pr view "$PR_URL" --json labels,autoMergeRequest 2>/dev/null) &&
-                 state=$(printf '%s' "$json" | jq -ce "$HOLD_SELECT" 2>/dev/null); then
-                break
-              fi
-              state=""
-              if [ "$attempt" != 4 ]; then
+              if [ "$attempt" != 1 ]; then
                 sleep 10
               fi
-            done
-            if [ -z "$state" ]; then
-              echo "::warning::Could not read the labels after the merge call. If a hold label was set meanwhile, the pull request can still merge; check it. The scheduled central-merge-queue.yml of lufox-digital/.github reads the labels again."
-              return
-            fi
-            hold=$(printf '%s' "$state" | jq -r '.hold | join(", ")')
-            if [ -n "$hold" ]; then
+              if ! json=$(gh pr view "$PR_URL" --json labels,autoMergeRequest,state 2>/dev/null) ||
+                 ! state=$(printf '%s' "$json" | jq -ce "$HOLD_SELECT" 2>/dev/null); then
+                state=""
+                continue
+              fi
+              hold=$(printf '%s' "$state" | jq -r '.hold | join(", ")')
+              if [ -z "$hold" ]; then
+                return
+              fi
+              if [ "$(printf '%s' "$json" | jq -r '.state')" = MERGED ]; then
+                echo "::warning::Held by $hold, set while this job ran, but the pull request has merged already."
+                return
+              fi
               clear_held "$(printf '%s' "$state" | jq -r '.armed')"
-              echo "::$LEVEL::Held by $hold, set while this job ran.${CLEARED:- It is neither queued nor armed now.}"
+              if [ -n "$CLEARED" ]; then
+                echo "::$LEVEL::Held by $hold, set while this job ran.$CLEARED"
+                return
+              fi
+              # Neither queued nor armed: the entry may not be visible yet.
+            done
+            if [ -n "$state" ]; then
+              echo "::notice::Held by $hold, set while this job ran. It is neither queued nor armed."
+            else
+              echo "::warning::Could not read the labels after the merge call. If a hold label was set meanwhile, the pull request can still merge; check it. The scheduled central-merge-queue.yml of lufox-digital/.github reads the labels again."
             fi
           }
 
@@ -816,7 +827,4 @@ jobs:
               ;;
             *) echo "::warning::The merge call succeeded but the pull request is still open (mergeStateStatus ${LANDED#open }) - approved, not merged." ;;
           esac
-          # A merge that is done cannot be taken back.
-          if [ "$LANDED" != merged ]; then
-            clear_if_held_meanwhile
-          fi
+          clear_if_held_meanwhile

@@ -56,6 +56,7 @@ case "$*" in
     rm -f "$d/queued" ;;
   "api graphql "*"resource(url"*)
     [ ! -e "$d/queue.fail" ] || exit 1
+    if [ -s "$d/queue.lag" ]; then sed -i 1d "$d/queue.lag"; echo; exit 0; fi
     [ -e "$d/queued" ] && echo PR_1 || echo ;;
   "api graphql "*isInMergeQueue*)
     # The read-back: apply the shipped --jq program to the recorded pull
@@ -88,12 +89,13 @@ case "$*" in
   "pr view "*" --json labels,autoMergeRequest,headRefOid")
     # "Read hold labels": it writes the file that the merge step sources.
     echo "{\"labels\": [], \"autoMergeRequest\": null, \"headRefOid\": \"$HEAD_SHA\"}" ;;
-  "pr view "*" --json labels,autoMergeRequest")
+  "pr view "*" --json labels,autoMergeRequest,state")
     # The read after the merge call.
     echo "labels read" >> "$d/after"
     if [ -s "$d/late.fails" ]; then sed -i 1d "$d/late.fails"; echo "HTTP 502" >&2; exit 1; fi
     armed=null; [ ! -e "$d/armed" ] || armed='{"enabledAt": "x"}'
-    jq --argjson armed "$armed" '. + {autoMergeRequest: $armed}' "$d/labels.json" ;;
+    jq --argjson armed "$armed" --slurpfile pr "$d/readback.json" \
+      '. + {autoMergeRequest: $armed, state: $pr[0].state}' "$d/labels.json" ;;
   "pr view "*" --json labels "*)
     [ ! -e "$d/labels.fail" ] || { echo "HTTP 502" >&2; exit 1; }
     prog=""; prev=""
@@ -117,8 +119,8 @@ case "$*" in
       echo "Head branch was modified. Review and try the merge again." >&2; exit 1
     fi
     # What the call leaves behind, and a hold label that is set at the same moment.
-    case "$*" in *" --auto "*) touch "$d/armed" ;; esac
-    ! grep -qs merge_queue "$d/rules.json" || touch "$d/queued"
+    [ "$(jq '.autoMergeRequest != null' "$d/readback.json")" = false ] || touch "$d/armed"
+    [ "$(jq .isInMergeQueue "$d/readback.json")" = false ] || touch "$d/queued"
     [ ! -e "$d/late.json" ] || cp "$d/late.json" "$d/labels.json"
     echo "$* after poll $(cat "$d/graphql.count" 2>/dev/null || echo 0)" >> "$d/merges" ;;
   *) echo "unexpected gh call: $*" >&2; exit 2 ;;
@@ -214,14 +216,15 @@ def merge_call(poll, flags="--merge"):
 
 
 def gate(polls, rules=None, readback=None, fail=(), labels=(), repo=None, head=HEAD, armed=False,
-         head_after=None, head_reads=(), late=(), late_fails=0):
+         head_after=None, head_reads=(), late=(), late_fails=0, queue_lag=0):
     """Run the step script; return (exit code, output, merge calls, polls made).
 
     `rules` is the base branch's rule list, `readback` the pull request as
     the GraphQL read-back returns it after the merge call (default: merged).
     `fail` names stubbed calls that fail: "readback", "disable", "labels", "head",
     "dequeue", "queue". `late` are hold labels set after the last read and before
-    the merge call; the first `late_fails` reads after that call fail.
+    the merge call; the first `late_fails` reads after that call fail, and the
+    first `queue_lag` reads of the queue do not show the entry yet.
     `labels` are the labels right before the merge, `repo` the repository settings.
     `head` is the pull request's head while the step runs, `armed` whether an
     auto-merge request exists. `head_after` = (n, oid) moves the head once the
@@ -253,6 +256,7 @@ def gate(polls, rules=None, readback=None, fail=(), labels=(), repo=None, head=H
         if late:
             (stubs / "late.json").write_text(json.dumps({"labels": [{"name": n} for n in late]}))
         (stubs / "late.fails").write_text("fail\n" * late_fails)
+        (stubs / "queue.lag").write_text("lag\n" * queue_lag)
         for name in fail:
             (stubs / f"{name}.fail").write_text("")
         env = {
@@ -434,10 +438,32 @@ class GateTest(unittest.TestCase):
 
     def test_a_hold_label_set_right_before_the_request_is_armed_clears_it(self):
         disable = "pr merge --disable-auto https://github.com/lufox-digital/example/pull/1 after poll "
-        code, output, merges, polls = gate([load("t3x-nr-vault-478")], late=("deps-major",), **self.NATIVE)
-        self.assertEqual((code, merges), (0, [merge_call(0, "--auto --merge"), disable + "0"]), output)
-        self.assertIn("::notice::Held by deps-major, set while this job ran. The armed auto-merge request was "
-                      "cleared.", output)
+        # Armed on purpose, or by a direct merge call that GitHub holds for something else.
+        for settings, calls in ((self.NATIVE, [merge_call(0, "--auto --merge"), disable + "0"]),
+                                ({}, [merge_call(1), disable + "1"])):
+            with self.subTest(calls=calls):
+                code, output, merges, polls = gate([load("t3x-nr-vault-478")], late=("deps-major",),
+                                                   readback=PR_585, **settings)
+                self.assertEqual((code, merges), (0, calls), output)
+                self.assertIn("::notice::Held by deps-major, set while this job ran. The armed auto-merge request "
+                              "was cleared.", output)
+
+    def test_an_entry_that_is_visible_only_later_is_taken_back(self):
+        settings = {"rules": [{"type": "merge_queue"}], "readback": self.QUEUED, "late": ("deps-major",)}
+        code, output, merges, polls = gate([load("t3x-nr-vault-478")], queue_lag=3, **settings)
+        self.assertEqual((code, merges), (0, [merge_call(1), "dequeue"]), output)
+        code, output, merges, polls = gate([load("t3x-nr-vault-478")], queue_lag=4, **settings)
+        self.assertEqual((code, merges), (0, [merge_call(1)]), output)
+        self.assertIn("::notice::Held by deps-major, set while this job ran. It is neither queued nor armed.", output)
+
+    def test_a_late_label_on_a_pull_request_that_merged_is_a_warning(self):
+        # gh merges directly when nothing is left to wait for, also with --auto.
+        for settings, calls in (({}, [merge_call(1)]), (self.NATIVE, [merge_call(0, "--auto --merge")])):
+            with self.subTest(calls=calls):
+                code, output, merges, polls = gate([load("t3x-nr-vault-478")], late=("deps-major",), **settings)
+                self.assertEqual((code, merges), (0, calls), output)
+                self.assertIn("::warning::Held by deps-major, set while this job ran, but the pull request has "
+                              "merged already.", output)
 
     def test_an_entry_that_cannot_be_taken_back_is_a_warning(self):
         for fail, text in (("dequeue", "Removing it from the merge queue failed, so it may still be queued."),
@@ -458,17 +484,14 @@ class GateTest(unittest.TestCase):
 
     def test_a_failed_read_back_does_not_skip_the_labels(self):
         code, output, merges, polls = gate([load("t3x-nr-vault-478")], rules=[{"type": "merge_queue"}],
-                                           fail=("readback",), late=("deps-major",))
+                                           readback=self.QUEUED, fail=("readback",), late=("deps-major",))
         self.assertEqual((code, merges), (0, [merge_call(1), "dequeue"]), output)
 
-    def test_without_a_late_label_or_after_a_merge_nothing_is_taken_back(self):
+    def test_without_a_late_label_nothing_is_taken_back(self):
         code, output, merges, polls = gate([load("t3x-nr-vault-478")], rules=[{"type": "merge_queue"}],
                                            readback=self.QUEUED, late=("dependencies",))
         self.assertEqual((code, merges), (0, [merge_call(1)]), output)
         self.assertNotIn("Held by", output)
-        code, output, merges, polls = gate([load("t3x-nr-vault-478")], late=("deps-major",))
-        self.assertEqual((code, merges), (0, [merge_call(1)]), output)
-        self.assertIn("Merged.", output)
 
     def test_a_hold_label_set_during_the_wait_stops_the_merge(self):
         for label in ("deps-no-automerge", "deps-major"):
