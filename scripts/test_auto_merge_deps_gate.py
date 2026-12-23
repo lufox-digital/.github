@@ -258,7 +258,8 @@ echo "$*" >> "$d/calls"
 case "$*" in
   "pr view "*" --json headRefOid --jq .headRefOid")
     [ ! -e "$d/head.fail" ] || { echo "HTTP 502" >&2; exit 1; }
-    cat "$d/head" ;;
+    answer=$(head -n 1 "$d/stale"); sed -i 1d "$d/stale"
+    echo "${answer:-$(cat "$d/head")}" ;;
   "api --silent --method POST repos/"*"/pulls/1/reviews "*) ;;
   "pr view "*" --json labels,autoMergeRequest,headRefOid")
     [ ! -e "$d/view.fail" ] || { echo "HTTP 502" >&2; exit 1; }
@@ -287,7 +288,7 @@ class LabelStepTest(unittest.TestCase):
 
     def run_step(self, view=None, fail=False, disable_fails=False, held_in_event=False,
                  queued=False, dequeue_fails=False, queue_fails=False, head=HEAD, head_fails=False,
-                 step=LABELS_STEP):
+                 stale_reads=0, step=LABELS_STEP):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = pathlib.Path(tmp)
             bin_dir = tmp / "bin"
@@ -298,6 +299,7 @@ class LabelStepTest(unittest.TestCase):
             (bin_dir / "sleep").write_text("#!/bin/sh\n")
             (bin_dir / "sleep").chmod(0o755)
             (tmp / "head").write_text(head + "\n")
+            (tmp / "stale").write_text(f"{PUSHED}\n" * stale_reads)
             if head_fails:
                 (tmp / "head.fail").touch()
             if fail:
@@ -370,8 +372,12 @@ class LabelStepTest(unittest.TestCase):
         self.assertIn(f"::notice::The head is {PUSHED} and not {HEAD} of the event", result.stdout)
 
     def test_a_head_that_lags_behind_the_event_is_read_again(self):
-        result, output, calls = self.run_step(self.pr(head=PUSHED))
-        self.assertEqual((output, len(calls)), (["proceed=true"], 2), result.stdout)
+        for reads in (0, 1, 2):
+            with self.subTest(reads=reads):
+                result, output, calls = self.run_step(self.pr(head=PUSHED), stale_reads=reads)
+                self.assertEqual((output, len(calls)), (["proceed=true"], 2 + reads), result.stdout)
+        result, output, calls = self.run_step(self.pr(head=PUSHED), stale_reads=3)
+        self.assert_stopped(result, output)
 
     def test_a_head_that_cannot_be_read_stops(self):
         for head in ("", None):

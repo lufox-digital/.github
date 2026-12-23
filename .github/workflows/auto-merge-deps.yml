@@ -248,13 +248,17 @@ jobs:
             exit 0
           fi
 
-          # A second read, because the API can lag behind the push that raised
-          # the event. A later push raises its own event and gets its own run.
+          # Up to three more reads, because the API can lag behind the push that
+          # raised the event, and nothing repeats a run that stops here. A later
+          # push raises its own event and gets its own run.
           HEAD=$(printf '%s' "$PR_JSON" | jq -r '.headRefOid // ""')
-          if [ "$HEAD" != "$HEAD_SHA" ]; then
+          for _ in 1 2 3; do
+            if [ "$HEAD" = "$HEAD_SHA" ]; then
+              break
+            fi
             sleep 10
             HEAD=$(gh pr view "$PR_URL" --json headRefOid --jq .headRefOid 2>/dev/null) || HEAD=""
-          fi
+          done
           if [ "$HEAD" != "$HEAD_SHA" ]; then
             echo "::notice::The head is ${HEAD:-unreadable} and not $HEAD_SHA of the event - not approved, not merged."
             echo "proceed=false" >> "$GITHUB_OUTPUT"
@@ -424,25 +428,32 @@ jobs:
             esac
           }
 
-          # Whether a commit was pushed after the one this run approved. That
-          # push raised its own event: a bot's push has its own run, which owns
-          # the auto-merge request from then on, and a person's push must not be
-          # merged by this one. So this run ends without touching the pull
-          # request. The second read is for an API that lags behind the push of
-          # this run's event. An unreadable head is not a moved one; the merge
-          # calls name the commit, and GitHub refuses them for any other head.
-          head_moved() {
+          # Sets HEAD_STATE to "same", "moved" when a commit was pushed after the
+          # one this run approved, or "unread". A push raises its own event: a
+          # bot's push has its own run, which owns the auto-merge request from
+          # then on, and a person's push must not be merged by this one. So a
+          # run whose head has moved ends without touching the pull request.
+          # Several reads, because the API can lag behind the push of this
+          # run's event and a read can fail. "unread" does not stop a merge
+          # call, which names the commit and is refused for any other head.
+          read_head() {
             local head attempt
-            for attempt in 1 2; do
-              head=$(gh pr view "$PR_URL" --json headRefOid --jq .headRefOid 2>/dev/null) || return 1
-              if [ "$head" = "$HEAD_SHA" ]; then
-                return 1
+            HEAD_STATE=unread
+            for attempt in 1 2 3 4; do
+              if head=$(gh pr view "$PR_URL" --json headRefOid --jq .headRefOid 2>/dev/null); then
+                if [ "$head" = "$HEAD_SHA" ]; then
+                  HEAD_STATE=same
+                  return
+                fi
+                HEAD_STATE=moved
               fi
-              if [ "$attempt" = 1 ]; then
+              if [ "$attempt" != 4 ]; then
                 sleep 10
               fi
             done
-            echo "::notice::The pull request moved from $HEAD_SHA to $head while this job ran — not merged."
+            if [ "$HEAD_STATE" = moved ]; then
+              echo "::notice::The pull request moved from $HEAD_SHA to ${head:-another commit} while this job ran — not merged."
+            fi
           }
 
           REPO_JSON=$(gh api "repos/$REPO")
@@ -547,10 +558,12 @@ jobs:
             #
             # Dropping the request first makes each run of this workflow
             # create a fresh one under the rules in force right now.
-            if head_moved; then
+            # Only with the head known: the request of a newer run must stay.
+            read_head
+            if [ "$HEAD_STATE" = moved ]; then
               exit 0
             fi
-            if gh pr view "$PR_URL" --json autoMergeRequest \
+            if [ "$HEAD_STATE" = same ] && gh pr view "$PR_URL" --json autoMergeRequest \
                  --jq '.autoMergeRequest != null' 2>/dev/null | grep -q true; then
               echo "::notice::Clearing a pre-existing auto-merge request before re-arming."
               gh pr merge --disable-auto "$PR_URL" || true
@@ -602,10 +615,12 @@ jobs:
             # because on a merge-queue repo the stale request is exactly what a
             # previous run of this workflow armed. Without this, the fix does
             # nothing for the PRs that are already stuck.
-            if head_moved; then
+            # Only with the head known: the request of a newer run must stay.
+            read_head
+            if [ "$HEAD_STATE" = moved ]; then
               exit 0
             fi
-            if gh pr view "$PR_URL" --json autoMergeRequest \
+            if [ "$HEAD_STATE" = same ] && gh pr view "$PR_URL" --json autoMergeRequest \
                  --jq '.autoMergeRequest != null' 2>/dev/null | grep -q true; then
               echo "::notice::Clearing a pre-existing auto-merge request before merging directly."
               gh pr merge --disable-auto "$PR_URL" || true
@@ -662,7 +677,8 @@ jobs:
             if [ "$(printf '%s' "$PAGES" | jq -r '
                    [.[].data.repository.pullRequest.commits.nodes[0].commit.oid] | unique | join(" ")
                  ')" != "$HEAD_SHA" ]; then
-              if head_moved; then
+              read_head
+              if [ "$HEAD_STATE" = moved ]; then
                 exit 0
               fi
               echo "The check list describes another commit than $HEAD_SHA — reading it again."

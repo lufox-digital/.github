@@ -84,7 +84,9 @@ case "$*" in
     jq -r "$prog" "$d/labels.json" ;;
   "pr view "*" --json headRefOid "*)
     [ ! -e "$d/head.fail" ] || { echo "HTTP 502" >&2; exit 1; }
-    cat "$d/head" ;;
+    answer=$(head -n 1 "$d/head.reads"); sed -i 1d "$d/head.reads"
+    [ "$answer" != fail ] || { echo "HTTP 502" >&2; exit 1; }
+    echo "${answer:-$(cat "$d/head")}" ;;
   "pr view "*autoMergeRequest*) [ -e "$d/armed" ] && echo true || echo false ;;
   "pr merge --disable-auto "*)
     echo "$* after poll $(cat "$d/graphql.count" 2>/dev/null || echo 0)" >> "$d/merges"
@@ -191,7 +193,7 @@ def merge_call(poll, flags="--merge"):
 
 
 def gate(polls, rules=None, readback=None, fail=(), labels=(), repo=None, head=HEAD, armed=False,
-         head_after=None):
+         head_after=None, head_reads=()):
     """Run the step script; return (exit code, output, merge calls, polls made).
 
     `rules` is the base branch's rule list, `readback` the pull request as
@@ -200,7 +202,8 @@ def gate(polls, rules=None, readback=None, fail=(), labels=(), repo=None, head=H
     `labels` are the labels right before the merge, `repo` the repository settings.
     `head` is the pull request's head while the step runs, `armed` whether an
     auto-merge request exists. `head_after` = (n, oid) moves the head once the
-    checks were read n times. Polls without a commit describe HEAD.
+    checks were read n times. `head_reads` are the answers of the first reads of
+    the head, "" for a failed one. Polls without a commit describe HEAD.
     """
     script = yq(STEP + " | .run")
     env_block = json.loads(yq(STEP + " | .env | to_json"))
@@ -215,6 +218,7 @@ def gate(polls, rules=None, readback=None, fail=(), labels=(), repo=None, head=H
         (stubs / "head").write_text(head + "\n")
         if armed:
             (stubs / "armed").touch()
+        (stubs / "head.reads").write_text("".join(f"{oid or 'fail'}\n" for oid in head_reads))
         if head_after:
             (stubs / f"push-{head_after[0]}").write_text(head_after[1] + "\n")
         if rules is not None:
@@ -457,8 +461,19 @@ class GateTest(unittest.TestCase):
                 self.assertEqual((code, merges), (0, [merge_call(2)]), output)
 
     def test_an_unreadable_head_does_not_stop_a_merge_that_names_it(self):
-        code, output, merges, polls = gate([load("t3x-nr-vault-478")], fail=("head",))
-        self.assertEqual((code, merges), (0, [merge_call(1)]), output)
+        # It does stop the clearing, which names no commit and could hit the request of a newer run.
+        for armed in (False, True):
+            with self.subTest(armed=armed):
+                code, output, merges, polls = gate([load("t3x-nr-vault-478")], fail=("head",), armed=armed)
+                self.assertEqual((code, merges), (0, [merge_call(1)]), output)
+        code, output, merges, polls = gate([load("t3x-nr-vault-478")], fail=("head",), armed=True, **self.NATIVE)
+        self.assertEqual((code, merges), (0, [merge_call(0, "--auto --merge")]), output)
+
+    def test_a_head_that_is_read_late_is_not_taken_for_a_moved_one(self):
+        for reads in (["", PUSHED, "", HEAD], [PUSHED, PUSHED, PUSHED, HEAD]):
+            with self.subTest(reads=reads):
+                code, output, merges, polls = gate([load("t3x-nr-vault-478")], head_reads=reads)
+                self.assertEqual((code, merges), (0, [merge_call(1)]), output)
 
     def test_merge_is_read_back(self):
         code, output, merges, polls = gate([load("t3x-nr-vault-478")])
