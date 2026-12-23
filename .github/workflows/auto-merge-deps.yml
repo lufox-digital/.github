@@ -472,7 +472,7 @@ jobs:
               # Neither queued nor armed: the entry may not be visible yet.
             done
             if [ -n "$state" ]; then
-              echo "::notice::Held by $hold, set while this job ran. It is neither queued nor armed."
+              echo "::warning::Held by $hold, set while this job ran. No queue entry and no auto-merge request was found to take back; check that the pull request does not merge."
             else
               echo "::warning::Could not read the labels after the merge call. If a hold label was set meanwhile, the pull request can still merge or has merged; check it. The scheduled central-merge-queue.yml of lufox-digital/.github reads the labels again."
             fi
