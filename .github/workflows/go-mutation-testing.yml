@@ -49,7 +49,7 @@ on:
         type: string
         default: ".gremlins.yaml"
       timeout-minutes:
-        description: "Job timeout in minutes. Mutation runs can be long — default is generous."
+        description: "Job timeout in minutes. In full mode this is the lower bound: a job with more covered mutants than that gets one minute per covered mutant, up to 360, the limit of a GitHub-hosted runner. With mutants-per-job 0 it applies as given."
         type: number
         default: 120
       diff-only:
@@ -65,7 +65,7 @@ on:
         type: number
         default: 60
       mutants-per-job:
-        description: "Full mode only: split the run into jobs of at most this many covered mutants, by file. A run that fits stays in one job. Each job has the timeout of timeout-minutes: in go-cron a mutant costs 0.4 to 23 seconds of a job, depending on the file. 0 keeps every run in one job."
+        description: "Full mode only: split the run into jobs of at most this many covered mutants, by file. A run that fits stays in one job. A file is never split, so a larger file gets a job of its own. 0 keeps every run in one job."
         type: number
         default: 250
       setup-bun:
@@ -169,6 +169,7 @@ jobs:
         env:
           CONFIG_PATH: ${{ inputs.config-path }}
           MUTANTS_PER_JOB: ${{ inputs.mutants-per-job }}
+          TIMEOUT_MINUTES: ${{ inputs.timeout-minutes }}
         run: |
           case "$MUTANTS_PER_JOB" in
             ''|0|*[!0-9]*) echo "::error::mutants-per-job must be a whole number, got '$MUTANTS_PER_JOB'"; exit 1 ;;
@@ -184,12 +185,22 @@ jobs:
           REPORT="$RUNNER_TEMP/mutation-plan.json"
           rm -f "$REPORT"
           gremlins unleash "${CONFIG_ARGS[@]}" --dry-run --output "$REPORT"
-          python3 - "$REPORT" "$MUTANTS_PER_JOB" >> "$GITHUB_OUTPUT" <<'PY'
+          python3 - "$REPORT" "$MUTANTS_PER_JOB" "$TIMEOUT_MINUTES" >> "$GITHUB_OUTPUT" <<'PY'
           import json
           import pathlib
           import sys
 
-          report, limit = pathlib.Path(sys.argv[1]), int(sys.argv[2])
+          report, limit, minutes = pathlib.Path(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3])
+
+
+          def timeout(mutants):
+              # The number of mutants says little about the run time: in go-cron one
+              # costs 0.6 to 28 seconds of a job, depending on the file. A minute each
+              # leaves room for a slower runner and for more mutants; a hosted runner
+              # stops a job after 360 minutes.
+              return max(minutes, min(360, mutants))
+
+
           # Without any mutant gremlins writes no report.
           files = json.loads(report.read_text())["files"] if report.exists() else []
           # Only a covered mutant costs a test run; a file that holds none still
@@ -215,11 +226,13 @@ jobs:
           for name, mutants in cost.items():
               if mutants > limit:
                   print(f"::notice::{name} holds {mutants} mutants, more than mutants-per-job ({limit}); "
-                        "one file is never split, so its job can run into timeout-minutes", file=sys.stderr)
+                        f"one file is never split, its job may run {timeout(mutants)} minutes", file=sys.stderr)
+          matrix = []
           for i, names in enumerate(shards, 1):
-              print(f"shard {i}: {sum(cost[n] for n in names) if names else total} mutants, {' '.join(names) or 'all files'}",
+              mutants = sum(cost[n] for n in names) if names else total
+              matrix.append({"id": i, "of": len(shards), "files": names, "timeout": timeout(mutants)})
+              print(f"shard {i}: {mutants} mutants, at most {timeout(mutants)} minutes, {' '.join(names) or 'all files'}",
                     file=sys.stderr)
-          matrix = [{"id": i, "of": len(shards), "files": names} for i, names in enumerate(shards, 1)]
           print("shards=" + json.dumps(matrix, separators=(",", ":")))
           print(f"count={len(shards)}")
           print(f"mutants={sum(len(f['mutations']) for f in files)}")
@@ -236,7 +249,7 @@ jobs:
       matrix:
         shard: ${{ fromJSON(needs.plan.outputs.shards || '[{"id":1,"of":1,"files":[]}]') }}
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ inputs.timeout-minutes }}
+    timeout-minutes: ${{ matrix.shard.timeout || inputs.timeout-minutes }}
     permissions:
       contents: read
       pull-requests: write

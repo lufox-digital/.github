@@ -78,7 +78,7 @@ class ShardTest(unittest.TestCase):
         result = subprocess.run(
             ["bash", "-eo", "pipefail", "-c", step(job, name)], cwd=cwd or self.repo, capture_output=True, text=True,
             env={**os.environ, "PATH": f"{self.bin}:{os.environ['PATH']}", "STUB_MUTANTS": json.dumps(self.mutants),
-                 "CONFIG_PATH": ".gremlins.yaml", "RUNNER_TEMP": str(self.tmp), "GITHUB_OUTPUT": str(self.tmp / "output"),
+                 "CONFIG_PATH": ".gremlins.yaml", "TIMEOUT_MINUTES": "120", "RUNNER_TEMP": str(self.tmp), "GITHUB_OUTPUT": str(self.tmp / "output"),
                  "GITHUB_ENV": str(self.tmp / "env"), "GITHUB_STEP_SUMMARY": str(self.tmp / "summary"), **env})
         return result
 
@@ -99,19 +99,29 @@ class ShardTest(unittest.TestCase):
     def test_a_small_module_stays_in_one_job_without_a_file_list(self):
         self.checkout({"a.go": (4, 0), "b.go": (6, 9)})
         _, shards, _ = self.plan()
-        self.assertEqual(shards, [{"id": 1, "of": 1, "files": []}])
+        self.assertEqual(shards, [{"id": 1, "of": 1, "files": [], "timeout": 120}])
 
     def test_a_module_without_mutants_stays_in_one_job(self):
         self.checkout({})
         result, shards, _ = self.plan()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(shards, [{"id": 1, "of": 1, "files": []}])
+        self.assertEqual(shards, [{"id": 1, "of": 1, "files": [], "timeout": 120}])
+
+    def test_a_job_gets_a_minute_per_covered_mutant_and_never_less_than_the_input(self):
+        self.checkout({"huge.go": (500, 9), "big.go": (206, 90), "a.go": (30, 0)})
+        _, shards, _ = self.plan("250")
+        self.assertEqual({s["files"][0]: s["timeout"] for s in shards}, {"huge.go": 360, "big.go": 206, "a.go": 120})
+        # A run in one job counts all of its mutants.
+        self.assertEqual([s["timeout"] for s in self.plan("1000")[1]], [360])
+        # The input is a lower bound, also above the limit of a hosted runner.
+        self.assertEqual({s["timeout"] for s in self.plan("250", TIMEOUT_MINUTES="400")[1]}, {400})
 
     def test_a_file_above_the_limit_gets_its_own_job_and_a_notice(self):
         self.checkout({"big.go": (25, 0), "a.go": (2, 0), "b.go": (2, 0)})
         result, shards, _ = self.plan()
         self.assertEqual([s["files"] for s in shards if "big.go" in s["files"]], [["big.go"]])
         self.assertIn("::notice::big.go holds 25 mutants", result.stdout + result.stderr)
+        self.assertIn("its job may run 120 minutes", result.stdout + result.stderr)
 
     def test_no_job_exceeds_the_limit_when_the_sizes_do_not_divide_evenly(self):
         self.checkout({f"{n}.go": (6, 0) for n in "abcde"})
@@ -230,6 +240,10 @@ class JobGraphTest(unittest.TestCase):
         plan, mutation, score = self.job("plan"), self.job("mutation"), self.job("score")
         self.assertEqual(plan["outputs"], {k: "${{ steps.plan.outputs.%s }}" % k for k in ("shards", "count", "mutants")})
         self.assertTrue(mutation["strategy"]["matrix"]["shard"].startswith("${{ fromJSON(needs.plan.outputs.shards || "))
+        # The shard of a diff run comes from the default and names no limit.
+        self.assertEqual(mutation["timeout-minutes"], "${{ matrix.shard.timeout || inputs.timeout-minutes }}")
+        planning = next(s for s in plan["steps"] if s["name"] == "Plan the shards")
+        self.assertEqual(planning["env"]["TIMEOUT_MINUTES"], "${{ inputs.timeout-minutes }}")
         steps = {s["name"]: s for s in mutation["steps"] + score["steps"]}
         self.assertEqual(steps["Run mutation tests (full)"]["env"]["SHARD_FILES"], "${{ toJSON(matrix.shard.files) }}")
         self.assertIn("format('mutation-reports-{0}', matrix.shard.id)", steps["Upload mutation reports"]["with"]["name"])
