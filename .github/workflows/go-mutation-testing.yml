@@ -590,6 +590,8 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.shard.of > 1 && format('mutation-reports-{0}', matrix.shard.id) || 'mutation-reports' }}
+          # A re-run of a failed shard replaces the report of the first attempt.
+          overwrite: true
           path: |
             mutation-report.json
             mutation-report.html
@@ -770,6 +772,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: mutation-reports
+          overwrite: true
           path: mutation-report.json
           retention-days: 30
           if-no-files-found: error

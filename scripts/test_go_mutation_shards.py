@@ -233,6 +233,9 @@ class JobGraphTest(unittest.TestCase):
         steps = {s["name"]: s for s in mutation["steps"] + score["steps"]}
         self.assertEqual(steps["Run mutation tests (full)"]["env"]["SHARD_FILES"], "${{ toJSON(matrix.shard.files) }}")
         self.assertIn("format('mutation-reports-{0}', matrix.shard.id)", steps["Upload mutation reports"]["with"]["name"])
+        # A re-run of failed jobs uploads under the names of the first attempt.
+        for upload in ("Upload mutation reports", "Upload the merged report"):
+            self.assertIs(steps[upload]["with"].get("overwrite"), True, upload)
         self.assertEqual(steps["Download the shard reports"]["with"], {"pattern": "mutation-reports-*", "path": "reports"})
         self.assertEqual(steps["Merge the shard reports"]["env"], {
             "SHARDS": "${{ needs.plan.outputs.shards }}", "MUTANTS": "${{ needs.plan.outputs.mutants }}"})
