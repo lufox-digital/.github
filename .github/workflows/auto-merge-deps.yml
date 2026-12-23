@@ -183,6 +183,9 @@ jobs:
         env:
           PR_URL: ${{ github.event.pull_request.html_url }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # The commit this run may approve and merge: the actor check of the job
+          # vouches for the push that raised the event, not for a later one.
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           HELD_IN_EVENT: ${{ contains(github.event.pull_request.labels.*.name, 'deps-no-automerge') || contains(github.event.pull_request.labels.*.name, 'deps-major') }}
           QUEUE_QUERY: >-
             query($url: URI!) { resource(url: $url) { ... on PullRequest { id isInMergeQueue } } }
@@ -199,7 +202,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          if ! PR_JSON=$(gh pr view "$PR_URL" --json labels,autoMergeRequest 2>/dev/null) ||
+          if ! PR_JSON=$(gh pr view "$PR_URL" --json labels,autoMergeRequest,headRefOid 2>/dev/null) ||
              ! STATE=$(printf '%s' "$PR_JSON" | jq -ce "$HOLD_SELECT" 2>/dev/null); then
             echo "::warning::Could not read the labels of the pull request - not approved, not merged."
             echo "proceed=false" >> "$GITHUB_OUTPUT"
@@ -245,14 +248,30 @@ jobs:
             exit 0
           fi
 
+          # A second read, because the API can lag behind the push that raised
+          # the event. A later push raises its own event and gets its own run.
+          HEAD=$(printf '%s' "$PR_JSON" | jq -r '.headRefOid // ""')
+          if [ "$HEAD" != "$HEAD_SHA" ]; then
+            sleep 10
+            HEAD=$(gh pr view "$PR_URL" --json headRefOid --jq .headRefOid 2>/dev/null) || HEAD=""
+          fi
+          if [ "$HEAD" != "$HEAD_SHA" ]; then
+            echo "::notice::The head is ${HEAD:-unreadable} and not $HEAD_SHA of the event - not approved, not merged."
+            echo "proceed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
           echo "proceed=true" >> "$GITHUB_OUTPUT"
 
       - name: Approve PR
         if: steps.labels.outputs.proceed == 'true'
         env:
-          PR_URL: ${{ github.event.pull_request.html_url }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh pr review --approve "$PR_URL"
+        # `gh pr review` approves whatever the head is; the API takes the commit.
+        run: gh api --silent --method POST "repos/$REPO/pulls/$PR_NUMBER/reviews" -f event=APPROVE -f commit_id="$HEAD_SHA"
 
       - name: Dependabot metadata
         id: metadata
@@ -322,6 +341,7 @@ jobs:
           STRATEGY_OVERRIDE: ${{ inputs.merge-strategy }}
           CHECKS_TIMEOUT_MINUTES: ${{ inputs.checks-timeout-minutes || 15 }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           # Every check run and commit status on the head commit, each check
           # run with the workflow run that produced it. `gh pr checks` cannot
           # be used for this: it keeps one entry per name, chosen by start
@@ -332,7 +352,7 @@ jobs:
           CHECKS_QUERY: >-
             query($owner: String!, $repo: String!, $number: Int!, $endCursor: String) {
             repository(owner: $owner, name: $repo) { pullRequest(number: $number) {
-            commits(last: 1) { nodes { commit { statusCheckRollup {
+            commits(last: 1) { nodes { commit { oid statusCheckRollup {
             contexts(first: 100, after: $endCursor) {
             pageInfo { hasNextPage endCursor }
             nodes { __typename
@@ -402,6 +422,27 @@ jobs:
               true) echo "::notice::A hold label was set while this job ran — not merged." ;;
               *) echo "::warning::Could not read the labels before the merge — not merged." ;;
             esac
+          }
+
+          # Whether a commit was pushed after the one this run approved. That
+          # push raised its own event: a bot's push has its own run, which owns
+          # the auto-merge request from then on, and a person's push must not be
+          # merged by this one. So this run ends without touching the pull
+          # request. The second read is for an API that lags behind the push of
+          # this run's event. An unreadable head is not a moved one; the merge
+          # calls name the commit, and GitHub refuses them for any other head.
+          head_moved() {
+            local head attempt
+            for attempt in 1 2; do
+              head=$(gh pr view "$PR_URL" --json headRefOid --jq .headRefOid 2>/dev/null) || return 1
+              if [ "$head" = "$HEAD_SHA" ]; then
+                return 1
+              fi
+              if [ "$attempt" = 1 ]; then
+                sleep 10
+              fi
+            done
+            echo "::notice::The pull request moved from $HEAD_SHA to $head while this job ran — not merged."
           }
 
           REPO_JSON=$(gh api "repos/$REPO")
@@ -506,6 +547,9 @@ jobs:
             #
             # Dropping the request first makes each run of this workflow
             # create a fresh one under the rules in force right now.
+            if head_moved; then
+              exit 0
+            fi
             if gh pr view "$PR_URL" --json autoMergeRequest \
                  --jq '.autoMergeRequest != null' 2>/dev/null | grep -q true; then
               echo "::notice::Clearing a pre-existing auto-merge request before re-arming."
@@ -530,7 +574,7 @@ jobs:
             if held_now; then
               exit 0
             fi
-            if gh pr merge --auto "$STRATEGY" "$PR_URL" 2>"$RUNNER_TEMP/automerge.err"; then
+            if gh pr merge --auto "$STRATEGY" --match-head-commit "$HEAD_SHA" "$PR_URL" 2>"$RUNNER_TEMP/automerge.err"; then
               exit 0
             fi
             sed 's/^/  /' "$RUNNER_TEMP/automerge.err" >&2 || true
@@ -558,6 +602,9 @@ jobs:
             # because on a merge-queue repo the stale request is exactly what a
             # previous run of this workflow armed. Without this, the fix does
             # nothing for the PRs that are already stuck.
+            if head_moved; then
+              exit 0
+            fi
             if gh pr view "$PR_URL" --json autoMergeRequest \
                  --jq '.autoMergeRequest != null' 2>/dev/null | grep -q true; then
               echo "::notice::Clearing a pre-existing auto-merge request before merging directly."
@@ -610,6 +657,19 @@ jobs:
               continue
             fi
 
+            # The list belongs to the newest commit of the pull request, which
+            # is another one after a push, and can differ between two pages.
+            if [ "$(printf '%s' "$PAGES" | jq -r '
+                   [.[].data.repository.pullRequest.commits.nodes[0].commit.oid] | unique | join(" ")
+                 ')" != "$HEAD_SHA" ]; then
+              if head_moved; then
+                exit 0
+              fi
+              echo "The check list describes another commit than $HEAD_SHA — reading it again."
+              sleep 15
+              continue
+            fi
+
             SEEN=$(printf '%s' "$SUMMARY" | jq '.seen')
             FAILED=$(printf '%s' "$SUMMARY" | jq '.failed | length')
             CANCELLED=$(printf '%s' "$SUMMARY" | jq '.cancelled | length')
@@ -657,7 +717,7 @@ jobs:
           # PR at UNSTABLE and keeps every other route to merging it shut.
           # Failing here would therefore make the PR harder to land by hand
           # than if this workflow had never run.
-          if ! gh pr merge "$STRATEGY" "$PR_URL" 2>"$RUNNER_TEMP/merge.err"; then
+          if ! gh pr merge "$STRATEGY" --match-head-commit "$HEAD_SHA" "$PR_URL" 2>"$RUNNER_TEMP/merge.err"; then
             sed 's/^/  /' "$RUNNER_TEMP/merge.err" >&2 || true
             echo "::notice::Merge was refused — approved, not merged."
             exit 0

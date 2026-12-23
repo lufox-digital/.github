@@ -32,6 +32,8 @@ WORKFLOW = ROOT / ".github/workflows/auto-merge-deps.yml"
 FIXTURES = pathlib.Path(__file__).resolve().parent / "fixtures/auto-merge-deps"
 STEP = '.jobs.auto-merge.steps[] | select(.name == "Enable auto-merge")'
 
+# The commit of the event, and one pushed while the job runs.
+HEAD, PUSHED = "a" * 40, "b" * 40
 OLD_CI_RUN = 41155455079
 NEW_CI_RUN = 41155455739
 # Check names #561 lists for the cancelled run: jobs cancelled before their
@@ -67,7 +69,9 @@ case "$*" in
     n=$((n + 1)); echo "$n" > "$d/graphql.count"
     total=$(ls "$d"/poll-*.json | wc -l)
     [ "$n" -le "$total" ] || n=$total
-    cat "$d/poll-$n.json" ;;
+    cat "$d/poll-$n.json"
+    # A push that lands right after this read of the checks.
+    [ ! -e "$d/push-$n" ] || cp "$d/push-$n" "$d/head" ;;
   "api repos/"*"/rules/branches/"*) cat "$d/rules.json" 2>/dev/null || echo '[]' ;;
   "api repos/"*) cat "$d/repo.json" 2>/dev/null || echo '{"allow_squash_merge":false,"allow_merge_commit":true,"allow_auto_merge":false}' ;;
   "pr view "*isInMergeQueue*)
@@ -78,11 +82,22 @@ case "$*" in
     prog=""; prev=""
     for a in "$@"; do [ "$prev" = "--jq" ] && prog="$a"; prev="$a"; done
     jq -r "$prog" "$d/labels.json" ;;
-  "pr view "*) echo false ;;
+  "pr view "*" --json headRefOid "*)
+    [ ! -e "$d/head.fail" ] || { echo "HTTP 502" >&2; exit 1; }
+    cat "$d/head" ;;
+  "pr view "*autoMergeRequest*) [ -e "$d/armed" ] && echo true || echo false ;;
   "pr merge --disable-auto "*)
-    echo "$* after poll $(cat "$d/graphql.count")" >> "$d/merges"
-    [ ! -e "$d/disable.fail" ] || exit 1 ;;
-  "pr merge "*) echo "$* after poll $(cat "$d/graphql.count" 2>/dev/null || echo 0)" >> "$d/merges" ;;
+    echo "$* after poll $(cat "$d/graphql.count" 2>/dev/null || echo 0)" >> "$d/merges"
+    [ ! -e "$d/disable.fail" ] || exit 1
+    rm -f "$d/armed" ;;
+  "pr merge "*)
+    # GitHub refuses a merge, an armed request or a queue entry for another head.
+    want=""; prev=""
+    for a in "$@"; do [ "$prev" = "--match-head-commit" ] && want="$a"; prev="$a"; done
+    if [ -n "$want" ] && [ "$want" != "$(cat "$d/head")" ]; then
+      echo "Head branch was modified. Review and try the merge again." >&2; exit 1
+    fi
+    echo "$* after poll $(cat "$d/graphql.count" 2>/dev/null || echo 0)" >> "$d/merges" ;;
   *) echo "unexpected gh call: $*" >&2; exit 2 ;;
 esac
 """
@@ -163,13 +178,29 @@ def select(pages):
                                      check=True, capture_output=True, text=True).stdout)
 
 
-def gate(polls, rules=None, readback=None, fail=(), labels=(), repo=None):
+def at(oid, pages):
+    """The recorded pages as checks of the commit oid."""
+    pages = copy.deepcopy(pages)
+    for page in pages:
+        page["data"]["repository"]["pullRequest"]["commits"]["nodes"][0]["commit"]["oid"] = oid
+    return pages
+
+
+def merge_call(poll, flags="--merge"):
+    return f"pr merge {flags} --match-head-commit {HEAD} https://github.com/lufox-digital/example/pull/1 after poll {poll}"
+
+
+def gate(polls, rules=None, readback=None, fail=(), labels=(), repo=None, head=HEAD, armed=False,
+         head_after=None):
     """Run the step script; return (exit code, output, merge calls, polls made).
 
     `rules` is the base branch's rule list, `readback` the pull request as
     the GraphQL read-back returns it after the merge call (default: merged).
-    `fail` names stubbed calls that fail: "readback", "disable", "labels".
+    `fail` names stubbed calls that fail: "readback", "disable", "labels", "head".
     `labels` are the labels right before the merge, `repo` the repository settings.
+    `head` is the pull request's head while the step runs, `armed` whether an
+    auto-merge request exists. `head_after` = (n, oid) moves the head once the
+    checks were read n times. Polls without a commit describe HEAD.
     """
     script = yq(STEP + " | .run")
     env_block = json.loads(yq(STEP + " | .env | to_json"))
@@ -179,7 +210,13 @@ def gate(polls, rules=None, readback=None, fail=(), labels=(), repo=None):
             (stubs / name).write_text(body)
             (stubs / name).chmod(0o755)
         for index, pages in enumerate(polls, start=1):
-            (stubs / f"poll-{index}.json").write_text(json.dumps(pages))
+            commit = pages[0]["data"]["repository"]["pullRequest"]["commits"]["nodes"][0]["commit"]
+            (stubs / f"poll-{index}.json").write_text(json.dumps(pages if "oid" in commit else at(HEAD, pages)))
+        (stubs / "head").write_text(head + "\n")
+        if armed:
+            (stubs / "armed").touch()
+        if head_after:
+            (stubs / f"push-{head_after[0]}").write_text(head_after[1] + "\n")
         if rules is not None:
             (stubs / "rules.json").write_text(json.dumps(rules))
         (stubs / "readback.json").write_text(json.dumps(readback or MERGED))
@@ -199,6 +236,7 @@ def gate(polls, rules=None, readback=None, fail=(), labels=(), repo=None):
             "STRATEGY_OVERRIDE": "",
             "CHECKS_TIMEOUT_MINUTES": "1",
             "PR_NUMBER": "1",
+            "HEAD_SHA": HEAD,
             "CHECKS_QUERY": env_block["CHECKS_QUERY"],
             "CHECKS_SELECT": env_block["CHECKS_SELECT"],
             "READBACK_QUERY": env_block["READBACK_QUERY"],
@@ -316,8 +354,7 @@ class GateTest(unittest.TestCase):
         first, running, settled = issue_561_states()
         code, output, merges, polls = gate([first, running, settled])
         self.assertEqual(code, 0, output)
-        self.assertEqual(merges, ["pr merge --merge https://github.com/lufox-digital/example/pull/1 after poll 3"],
-                         output)
+        self.assertEqual(merges, [merge_call(3)], output)
         self.assertIn("Waiting for a run to replace", output)
 
     def test_unreplaced_cancellation_is_not_merged(self):
@@ -366,9 +403,62 @@ class GateTest(unittest.TestCase):
                   "repo": {"allow_merge_commit": True, "allow_auto_merge": True}}
         code, output, merges, polls = gate([load("t3x-nr-vault-478")], **native)
         self.assertEqual((code, polls), (0, 0), output)
-        self.assertEqual(merges, ["pr merge --auto --merge https://github.com/lufox-digital/example/pull/1 after poll 0"])
+        self.assertEqual(merges, [merge_call(0, "--auto --merge")])
         code, output, merges, polls = gate([load("t3x-nr-vault-478")], labels=("deps-major",), **native)
         self.assertEqual((code, merges, polls), (0, [], 0), output)
+
+    NATIVE = {"rules": [{"type": "required_status_checks"}],
+              "repo": {"allow_merge_commit": True, "allow_auto_merge": True}}
+
+    def assert_moved(self, output):
+        self.assertIn(f"::notice::The pull request moved from {HEAD} to {PUSHED}", output)
+
+    def test_a_commit_pushed_during_the_wait_is_not_merged(self):
+        # The checks of the pushed commit are green too, but this run approved another one.
+        for rules in (None, [{"type": "merge_queue"}]):
+            with self.subTest(rules=rules):
+                code, output, merges, polls = gate(
+                    [at(HEAD, load("t3x-nr-llm-1197")), at(PUSHED, load("t3x-nr-vault-478"))],
+                    rules=rules, head_after=(1, PUSHED))
+                self.assertEqual((code, merges), (0, []), output)
+                self.assert_moved(output)
+
+    def test_a_push_after_the_last_check_read_is_refused_by_the_merge_call(self):
+        # The head is readable as the old one until the merge call: only --match-head-commit stops it.
+        code, output, merges, polls = gate([load("t3x-nr-vault-478")], head=PUSHED, fail=("head",))
+        self.assertEqual((code, merges), (0, []), output)
+        self.assertIn("Merge was refused", output)
+
+    def test_a_request_is_armed_only_for_the_head_of_the_event(self):
+        # The refusal leads to the check loop, which must not merge the pushed commit either.
+        code, output, merges, polls = gate([at(PUSHED, load("t3x-nr-vault-478"))], head=PUSHED,
+                                           fail=("head",), **self.NATIVE)
+        self.assertEqual((code, merges), (0, []), output)
+        self.assertIn("Native auto-merge was refused", output)
+
+    def test_a_moved_head_keeps_the_request_the_newer_run_armed(self):
+        for settings in ({}, self.NATIVE, {"rules": [{"type": "merge_queue"}]}):
+            with self.subTest(settings=settings):
+                code, output, merges, polls = gate([at(PUSHED, load("t3x-nr-vault-478"))], head=PUSHED,
+                                                   armed=True, **settings)
+                self.assertEqual((code, merges, polls), (0, [], 0), output)
+                self.assert_moved(output)
+
+    def test_a_request_armed_for_the_same_head_is_still_cleared(self):
+        code, output, merges, polls = gate([load("t3x-nr-vault-478")], armed=True)
+        self.assertEqual(merges, ["pr merge --disable-auto https://github.com/lufox-digital/example/pull/1 after poll 0", merge_call(1)], output)
+
+    def test_checks_of_another_commit_are_read_again(self):
+        # The check list can lag behind a push; the head itself is the one of the event.
+        green = load("t3x-nr-vault-478")
+        for first in (at(PUSHED, green), at(HEAD, green) + at(PUSHED, green), at(None, green)):
+            with self.subTest(pages=len(first)):
+                code, output, merges, polls = gate([first, at(HEAD, green)])
+                self.assertEqual((code, merges), (0, [merge_call(2)]), output)
+
+    def test_an_unreadable_head_does_not_stop_a_merge_that_names_it(self):
+        code, output, merges, polls = gate([load("t3x-nr-vault-478")], fail=("head",))
+        self.assertEqual((code, merges), (0, [merge_call(1)]), output)
 
     def test_merge_is_read_back(self):
         code, output, merges, polls = gate([load("t3x-nr-vault-478")])
@@ -382,7 +472,7 @@ class GateTest(unittest.TestCase):
         code, output, merges, polls = gate([load("t3x-nr-vault-478")],
                                            rules=[{"type": "merge_queue"}], readback=PR_585)
         self.assertEqual(code, 0, output)
-        self.assertEqual(merges, ["pr merge --merge https://github.com/lufox-digital/example/pull/1 after poll 1",
+        self.assertEqual(merges, [merge_call(1),
                                   "pr merge --disable-auto https://github.com/lufox-digital/example/pull/1 after poll 1"],
                          output)
         self.assertIn("::warning::GitHub armed auto-merge instead of enqueueing (mergeStateStatus BLOCKED)", output)

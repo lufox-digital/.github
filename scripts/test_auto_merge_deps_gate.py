@@ -30,6 +30,8 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 WORKFLOW = ROOT / ".github/workflows/auto-merge-deps.yml"
 REPO = "lufox-digital/example-skill"
 SYNC_BOT = "netresearch-project-bot[bot]"
+# The commit of the event, and one pushed after it.
+HEAD, PUSHED = "a" * 40, "b" * 40
 
 
 def expression(path: str) -> str:
@@ -39,6 +41,7 @@ def expression(path: str) -> str:
 
 JOB_IF = expression('.jobs.auto-merge.if')
 STEP_IF = expression('.jobs.auto-merge.steps[] | select(.name == "Enable auto-merge") | .if')
+APPROVE_STEP = '.jobs.auto-merge.steps[] | select(.name == "Approve PR")'
 LABELS_STEP = '.jobs.auto-merge.steps[] | select(.name == "Read hold labels")'
 PROCEED = "steps.labels.outputs.proceed == 'true'"
 APP_CONFIGURED = expression('.jobs.auto-merge.env.MERGE_APP_CONFIGURED')
@@ -253,7 +256,11 @@ set -euo pipefail
 d="$STUB_DIR"
 echo "$*" >> "$d/calls"
 case "$*" in
-  "pr view "*" --json labels,autoMergeRequest")
+  "pr view "*" --json headRefOid --jq .headRefOid")
+    [ ! -e "$d/head.fail" ] || { echo "HTTP 502" >&2; exit 1; }
+    cat "$d/head" ;;
+  "api --silent --method POST repos/"*"/pulls/1/reviews "*) ;;
+  "pr view "*" --json labels,autoMergeRequest,headRefOid")
     [ ! -e "$d/view.fail" ] || { echo "HTTP 502" >&2; exit 1; }
     cat "$d/view.json" ;;
   "pr merge --disable-auto "*)
@@ -279,7 +286,8 @@ class LabelStepTest(unittest.TestCase):
     URL = "https://github.com/lufox-digital/example/pull/1"
 
     def run_step(self, view=None, fail=False, disable_fails=False, held_in_event=False,
-                 queued=False, dequeue_fails=False, queue_fails=False):
+                 queued=False, dequeue_fails=False, queue_fails=False, head=HEAD, head_fails=False,
+                 step=LABELS_STEP):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = pathlib.Path(tmp)
             bin_dir = tmp / "bin"
@@ -287,6 +295,11 @@ class LabelStepTest(unittest.TestCase):
             gh = bin_dir / "gh"
             gh.write_text(GH_STUB)
             gh.chmod(0o755)
+            (bin_dir / "sleep").write_text("#!/bin/sh\n")
+            (bin_dir / "sleep").chmod(0o755)
+            (tmp / "head").write_text(head + "\n")
+            if head_fails:
+                (tmp / "head.fail").touch()
             if fail:
                 (tmp / "view.fail").touch()
             if disable_fails:
@@ -302,18 +315,19 @@ class LabelStepTest(unittest.TestCase):
             output.touch()
             env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "STUB_DIR": str(tmp),
                    "GITHUB_OUTPUT": str(output), "PR_URL": self.URL,
+                   "HEAD_SHA": HEAD, "REPO": "lufox-digital/example", "PR_NUMBER": "1",
                    "HELD_IN_EVENT": "true" if held_in_event else "false",
                    "QUEUE_QUERY": expression(LABELS_STEP + " | .env.QUEUE_QUERY"),
                    "DEQUEUE_MUTATION": expression(LABELS_STEP + " | .env.DEQUEUE_MUTATION"),
                    "HOLD_SELECT": expression(LABELS_STEP + " | .env.HOLD_SELECT")}
-            script = expression(LABELS_STEP + " | .run")
+            script = expression(step + " | .run")
             result = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True)
             calls = (tmp / "calls").read_text().splitlines() if (tmp / "calls").exists() else []
             return result, output.read_text().splitlines(), calls
 
     @staticmethod
-    def pr(*labels, armed=False):
-        return {"labels": [{"id": "x", "name": n, "description": "", "color": "ededed"} for n in labels],
+    def pr(*labels, armed=False, head=HEAD):
+        return {"headRefOid": head, "labels": [{"id": "x", "name": n, "description": "", "color": "ededed"} for n in labels],
                 "autoMergeRequest": {"enabledAt": "2026-12-15T00:00:00Z"} if armed else None}
 
     def assert_stopped(self, result, output):
@@ -326,7 +340,7 @@ class LabelStepTest(unittest.TestCase):
                 result, output, calls = self.run_step(view)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(output, ["proceed=true"])
-                self.assertEqual(calls, [f"pr view {self.URL} --json labels,autoMergeRequest"])
+                self.assertEqual(calls, [f"pr view {self.URL} --json labels,autoMergeRequest,headRefOid"])
 
     def test_each_hold_label_stops_without_touching_an_unarmed_request(self):
         for label in ("deps-no-automerge", "deps-major"):
@@ -348,6 +362,40 @@ class LabelStepTest(unittest.TestCase):
         for labels, expected in ((["deps-major"], True), (["deps-no-automerge"], True), (["dependencies"], False)):
             with self.subTest(labels=labels):
                 self.assertIs(value(held, context(author="x", actor="x", ref="x", labels=labels)), expected)
+
+    def test_a_commit_pushed_after_the_event_is_not_approved(self):
+        # A person can push to a bot's branch before this step runs; the actor check saw the bot's push.
+        result, output, calls = self.run_step(self.pr(head=PUSHED), head=PUSHED)
+        self.assert_stopped(result, output)
+        self.assertIn(f"::notice::The head is {PUSHED} and not {HEAD} of the event", result.stdout)
+
+    def test_a_head_that_lags_behind_the_event_is_read_again(self):
+        result, output, calls = self.run_step(self.pr(head=PUSHED))
+        self.assertEqual((output, len(calls)), (["proceed=true"], 2), result.stdout)
+
+    def test_a_head_that_cannot_be_read_stops(self):
+        for head in ("", None):
+            with self.subTest(head=head):
+                result, output, calls = self.run_step(self.pr(head=head), head_fails=True)
+                self.assert_stopped(result, output)
+                self.assertIn("The head is unreadable", result.stdout)
+
+    def test_a_held_pull_request_is_cleared_whatever_its_head_is(self):
+        result, output, calls = self.run_step(self.pr("deps-major", armed=True, head=PUSHED), head=PUSHED)
+        self.assert_stopped(result, output)
+        self.assertIn("The armed auto-merge request was cleared.", result.stdout)
+
+    def test_the_approval_names_the_commit_of_the_event(self):
+        result, output, calls = self.run_step(self.pr(), step=APPROVE_STEP)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls, ["api --silent --method POST repos/lufox-digital/example/pulls/1/reviews "
+                                 f"-f event=APPROVE -f commit_id={HEAD}"])
+
+    def test_every_step_takes_the_head_from_the_event(self):
+        for name in ("Read hold labels", "Approve PR", "Enable auto-merge"):
+            with self.subTest(step=name):
+                self.assertEqual(expression(f'.jobs.auto-merge.steps[] | select(.name == "{name}") | .env.HEAD_SHA'),
+                                 "${{ github.event.pull_request.head.sha }}")
 
     def test_a_held_pull_request_leaves_the_merge_queue(self):
         result, output, calls = self.run_step(self.pr("deps-major"), queued=True)
