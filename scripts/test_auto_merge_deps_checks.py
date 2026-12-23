@@ -435,6 +435,7 @@ class GateTest(unittest.TestCase):
                 self.assertEqual((code, merges), (0, [merge_call(1), "dequeue"]), output)
                 self.assertIn(f"::notice::Held by {label}, set while this job ran. It was removed from the merge "
                               "queue.", output)
+                self.assertNotIn("neither queued nor armed", output)
 
     def test_a_hold_label_set_right_before_the_request_is_armed_clears_it(self):
         disable = "pr merge --disable-auto https://github.com/lufox-digital/example/pull/1 after poll "
@@ -447,6 +448,7 @@ class GateTest(unittest.TestCase):
                 self.assertEqual((code, merges), (0, calls), output)
                 self.assertIn("::notice::Held by deps-major, set while this job ran. The armed auto-merge request "
                               "was cleared.", output)
+                self.assertNotIn("neither queued nor armed", output)
 
     def test_an_entry_that_is_visible_only_later_is_taken_back(self):
         settings = {"rules": [{"type": "merge_queue"}], "readback": self.QUEUED, "late": ("deps-major",)}

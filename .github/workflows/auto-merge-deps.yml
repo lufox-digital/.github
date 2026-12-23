@@ -474,7 +474,7 @@ jobs:
             if [ -n "$state" ]; then
               echo "::notice::Held by $hold, set while this job ran. It is neither queued nor armed."
             else
-              echo "::warning::Could not read the labels after the merge call. If a hold label was set meanwhile, the pull request can still merge; check it. The scheduled central-merge-queue.yml of lufox-digital/.github reads the labels again."
+              echo "::warning::Could not read the labels after the merge call. If a hold label was set meanwhile, the pull request can still merge or has merged; check it. The scheduled central-merge-queue.yml of lufox-digital/.github reads the labels again."
             fi
           }
 
