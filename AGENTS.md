@@ -136,12 +136,8 @@ not merge the pull request and does not need the second label.
 
 A repository whose own workflow merges dependency updates without calling `auto-merge-deps.yml`
 or `dependency-merge-controller` ignores the hold labels, and the sweep can come too late there.
-docker-node-webserver is such a repository: its workflow merges a new update within seconds when
-no check is pending. To hold updates there, run
-`gh workflow disable auto-merge-deps.yml -R lufox-digital/docker-node-webserver`; while it is
-disabled, merge them by hand. A run that has already started still merges. To end the hold, run
-the same command with `enable` instead of `disable`; the workflow then handles an update opened in
-the meantime only after its next push or reopen.
+Before you rely on a label in such a repository, replace its workflow with a caller of
+`auto-merge-deps.yml`; `templates/go-lib/.github/workflows/auto-merge-deps.yml` is an example.
 
 The label is not an immediate stop everywhere. In a repository whose caller of
 `auto-merge-deps.yml` does not start on the `labeled` event, a pull request that is already
