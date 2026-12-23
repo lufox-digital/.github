@@ -104,11 +104,14 @@ def walk(node: ast.AST, context: dict):
 
 
 def context(author: str, actor: str, ref: str, head_repo: str = REPO, labels=(),
-            safe_only: bool = False, update_type: str = "", proceed=True) -> dict:
+            safe_only: bool = False, update_type: str = "", proceed=True,
+            action: str = "synchronize", armed: bool = False) -> dict:
     labels_step = {} if proceed is None else {"outputs": {"proceed": "true" if proceed else "false"}}
     return {
+        "null": None,
         "github": {"repository": REPO, "actor": actor,
-                   "event": {"pull_request": {
+                   "event": {"action": action, "pull_request": {
+                       "auto_merge": {"merge_method": "merge"} if armed else None,
                        "user": {"login": author},
                        "head": {"ref": ref, "repo": {"full_name": head_repo}},
                        "labels": [{"name": n} for n in labels]}}},
@@ -150,6 +153,28 @@ class JobConditionTest(unittest.TestCase):
     def test_sync_branch_from_another_repository_does_not(self):
         self.assertFalse(self.runs(author=SYNC_BOT, actor=SYNC_BOT, ref="sync/template-skill",
                                    head_repo="someone/example-skill"))
+
+    def test_a_held_pull_request_runs_only_when_something_may_merge_it(self):
+        # Whoever caused the event: the run can only clear (LabelStepTest).
+        for label in ("deps-no-automerge", "deps-major"):
+            for actor in ("renovate[bot]", "someone"):
+                held = {"author": "renovate[bot]", "actor": actor, "ref": "renovate/x", "labels": [label]}
+                with self.subTest(label=label, actor=actor):
+                    self.assertTrue(self.runs(**held, armed=True))
+                    self.assertTrue(self.runs(**held, armed=True, action="auto_merge_enabled"))
+                    self.assertTrue(self.runs(**held, action="labeled"))
+                    self.assertFalse(self.runs(**held))
+
+    def test_a_label_or_an_armed_request_alone_starts_no_approval(self):
+        for action in ("labeled", "auto_merge_enabled"):
+            with self.subTest(action=action):
+                self.assertFalse(self.runs(author="renovate[bot]", actor="renovate[bot]", ref="renovate/x",
+                                           action=action, armed=True, labels=["dependencies"]))
+
+    def test_the_self_trigger_covers_a_late_label_and_a_late_request(self):
+        types = json.loads(subprocess.run(["yq", "-o=json", ".on.pull_request_target.types", str(WORKFLOW)],
+                                          check=True, capture_output=True, text=True).stdout)
+        self.assertEqual(types, ["opened", "synchronize", "reopened", "labeled", "auto_merge_enabled"])
 
     def test_no_automerge_label_stops_a_sync_pull_request(self):
         self.assertFalse(self.runs(author=SYNC_BOT, actor=SYNC_BOT, ref="sync/template-skill",
@@ -231,7 +256,18 @@ case "$*" in
   "pr view "*" --json labels,autoMergeRequest")
     [ ! -e "$d/view.fail" ] || { echo "HTTP 502" >&2; exit 1; }
     cat "$d/view.json" ;;
-  "pr merge --disable-auto "*) [ ! -e "$d/disable.fail" ] || exit 1 ;;
+  "pr merge --disable-auto "*)
+    # gh refuses this for a pull request in the merge queue.
+    ! grep -q '"isInMergeQueue": true' "$d/queue.json" || exit 1
+    [ ! -e "$d/disable.fail" ] || exit 1 ;;
+  "api graphql "*dequeuePullRequest*)
+    [ ! -e "$d/dequeue.fail" ] || exit 1
+    sed -i 's/"isInMergeQueue": true/"isInMergeQueue": false/' "$d/queue.json" ;;
+  "api graphql "*isInMergeQueue*)
+    [ ! -e "$d/queue.fail" ] || exit 1
+    prog=""; prev=""
+    for a in "$@"; do [ "$prev" = "--jq" ] && prog="$a"; prev="$a"; done
+    jq -r "$prog" "$d/queue.json" ;;
   *) echo "unexpected gh call: $*" >&2; exit 2 ;;
 esac
 """
@@ -242,7 +278,8 @@ class LabelStepTest(unittest.TestCase):
 
     URL = "https://github.com/lufox-digital/example/pull/1"
 
-    def run_step(self, view=None, fail=False, disable_fails=False):
+    def run_step(self, view=None, fail=False, disable_fails=False, held_in_event=False,
+                 queued=False, dequeue_fails=False, queue_fails=False):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = pathlib.Path(tmp)
             bin_dir = tmp / "bin"
@@ -254,11 +291,20 @@ class LabelStepTest(unittest.TestCase):
                 (tmp / "view.fail").touch()
             if disable_fails:
                 (tmp / "disable.fail").touch()
+            if queue_fails:
+                (tmp / "queue.fail").touch()
+            if dequeue_fails:
+                (tmp / "dequeue.fail").touch()
+            (tmp / "queue.json").write_text(json.dumps(
+                {"data": {"resource": {"id": "PR_1", "isInMergeQueue": queued}}}))
             (tmp / "view.json").write_text(view if isinstance(view, str) else json.dumps(view))
             output = tmp / "output"
             output.touch()
             env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "STUB_DIR": str(tmp),
                    "GITHUB_OUTPUT": str(output), "PR_URL": self.URL,
+                   "HELD_IN_EVENT": "true" if held_in_event else "false",
+                   "QUEUE_QUERY": expression(LABELS_STEP + " | .env.QUEUE_QUERY"),
+                   "DEQUEUE_MUTATION": expression(LABELS_STEP + " | .env.DEQUEUE_MUTATION"),
                    "HOLD_SELECT": expression(LABELS_STEP + " | .env.HOLD_SELECT")}
             script = expression(LABELS_STEP + " | .run")
             result = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True)
@@ -287,13 +333,51 @@ class LabelStepTest(unittest.TestCase):
             with self.subTest(label=label):
                 result, output, calls = self.run_step(self.pr("dependencies", label))
                 self.assert_stopped(result, output)
-                self.assertIn(f"::notice::Labelled {label} after the event was raised", result.stdout)
-                self.assertEqual(len(calls), 1, calls)
+                self.assertIn(f"::notice::Held by {label}", result.stdout)
+                self.assertFalse([c for c in calls if "disable-auto" in c or "dequeue" in c], calls)
+
+    def test_a_run_admitted_for_a_hold_label_never_approves(self):
+        # Such a run has no check of the actor, so a label removed before this
+        # step reads it must not turn the run into an approval.
+        result, output, calls = self.run_step(self.pr("dependencies"), held_in_event=True)
+        self.assert_stopped(result, output)
+        self.assertIn("removed after the event", result.stdout)
+
+    def test_the_event_labels_reach_the_step(self):
+        held = expression(LABELS_STEP + " | .env.HELD_IN_EVENT")
+        for labels, expected in ((["deps-major"], True), (["deps-no-automerge"], True), (["dependencies"], False)):
+            with self.subTest(labels=labels):
+                self.assertIs(value(held, context(author="x", actor="x", ref="x", labels=labels)), expected)
+
+    def test_a_held_pull_request_leaves_the_merge_queue(self):
+        result, output, calls = self.run_step(self.pr("deps-major"), queued=True)
+        self.assert_stopped(result, output)
+        self.assertEqual(len([c for c in calls if "dequeuePullRequest" in c and "id=PR_1" in c]), 1, calls)
+        self.assertIn("It was removed from the merge queue.", result.stdout)
+
+    def test_a_pull_request_that_is_armed_and_queued_loses_both(self):
+        result, output, calls = self.run_step(self.pr("deps-major", armed=True), queued=True)
+        self.assert_stopped(result, output)
+        self.assertIn("::notice::Held by deps-major - not approved, not merged. It was removed from the merge "
+                      "queue. The armed auto-merge request was cleared.", result.stdout)
+
+    def test_an_unreadable_queue_is_reported_and_the_request_still_cleared(self):
+        result, output, calls = self.run_step(self.pr("deps-major", armed=True), queue_fails=True)
+        self.assert_stopped(result, output)
+        self.assertIn("::warning::Held by deps-major", result.stdout)
+        self.assertIn("The merge queue could not be read, so it may still be queued. The armed auto-merge request "
+                      "was cleared.", result.stdout)
+
+    def test_a_failed_removal_from_the_queue_is_reported(self):
+        result, output, calls = self.run_step(self.pr("deps-major"), queued=True, dequeue_fails=True)
+        self.assert_stopped(result, output)
+        self.assertIn("::warning::Held by deps-major", result.stdout)
+        self.assertIn("may still be queued", result.stdout)
 
     def test_hold_label_clears_an_armed_request(self):
         result, output, calls = self.run_step(self.pr("deps-no-automerge", armed=True))
         self.assert_stopped(result, output)
-        self.assertEqual(calls[1:], [f"pr merge --disable-auto {self.URL}"])
+        self.assertEqual([c for c in calls if c.startswith("pr merge")], [f"pr merge --disable-auto {self.URL}"])
         self.assertIn("The armed auto-merge request was cleared.", result.stdout)
 
     def test_failed_clearing_is_reported_and_still_stops(self):

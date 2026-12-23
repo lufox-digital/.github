@@ -1161,10 +1161,12 @@ class WorkflowTest(unittest.TestCase):
 
     def test_a_failed_mint_fails_the_run(self):
         # Without the token the job reads and enqueues nothing, so no step may swallow a failure
-        # and the script step may not be skipped when an earlier step failed.
+        # and the script step may not be skipped when an earlier step failed: the sweep before it
+        # may fail, only a missing token keeps the script from running.
         steps = json.loads(workflow(".jobs.enqueue.steps | to_json"))
         self.assertEqual([s["name"] for s in steps if "continue-on-error" in s], [])
-        self.assertEqual([s["name"] for s in steps if "if" in s], [])
+        self.assertEqual({s["name"]: s["if"] for s in steps if "if" in s},
+                         {"Decide and enqueue": "!cancelled() && steps.app-token.outcome == 'success'"})
         self.assertIsNone(json.loads(workflow(".jobs.enqueue | to_json")).get("continue-on-error"))
         self.assertEqual([s.get("id") for s in steps if "create-github-app-token" in s.get("uses", "")], ["app-token"])
 

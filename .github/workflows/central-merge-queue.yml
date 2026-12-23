@@ -88,7 +88,22 @@ jobs:
           permission-checks: read
           permission-statuses: read
 
+      # Runs first, so a held pull request leaves the queue before others enter
+      # it. A failure here turns the run red and does not stop the enqueue.
+      - name: Clear held pull requests
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          CENTRAL_QUEUE_ORG: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          args=()
+          if [ "$DRY_RUN" = "true" ]; then
+            args+=(--dry-run)
+          fi
+          python3 scripts/hold_sweep.py "${args[@]}"
+
       - name: Decide and enqueue
+        if: "!cancelled() && steps.app-token.outcome == 'success'"
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           CENTRAL_QUEUE_ORG: ${{ github.repository_owner }}

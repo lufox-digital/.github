@@ -99,6 +99,65 @@ workflow in the repository is failing. `scripts/scheduled-failing.py
 --dry-run` prints the planned actions without writing. `GITHUB_TOKEN` reads
 public repositories only.
 
+## Held dependency pull requests
+
+The labels `deps-no-automerge` and `deps-major` hold a pull request until a person decides.
+GitHub carries out an armed auto-merge request and a merge queue entry without looking at
+labels, so the automation takes both away from a held pull request, whoever created them:
+
+- `auto-merge-deps.yml` reads the labels before it approves and again right before it arms or
+  merges. A run whose event already carries the label never approves; it clears when
+  auto-merge is armed or the event is `labeled`.
+- `scripts/hold_sweep.py` runs first in `central-merge-queue.yml`, every 30 minutes, and clears
+  every open pull request of the organisation that carries a hold label. The callers need no
+  change for it. A `workflow_dispatch` of that workflow is a dry run unless you set `dry-run`
+  to false.
+- `scripts/central_queue.py` and `dependency-merge-controller` do not enqueue a held pull
+  request. `scripts/sync_template_pr.py` does not merge one and does not replace it with a newer
+  sync pull request; it closes one only when the repository matches the template.
+
+These files read the label names: `.github/workflows/auto-merge-deps.yml` (`central_queue.py`
+takes them from there), `.github/workflows/dependency-merge-controller.yml`, `policy.py` and
+`runner.py` in `.github/actions/dependency-merge-controller/`, `scripts/hold_sweep.py` and
+`scripts/sync_template_pr.py`. Renovate sets the label in `default.json` of
+lufox-digital/renovate-config, and some repositories set or read it in their own
+`renovate.json` or workflows. To rename a label, first find every use with
+`gh search code --owner lufox-digital --limit 200 deps-no-automerge`. Add the new name beside the old one in
+every file that reads it, then change every file that sets it. Remove the old name only when no
+file sets it and no open pull request carries it.
+
+Renovate does not read these labels. The body of its pull request says under "Automerge" whether
+it may merge the update. When it says "Enabled", Renovate can merge or enqueue the pull request
+on its own later run although the hold label is set. It leaves a pull request alone that carries
+the label `stop-updating`, so set both `deps-no-automerge` and `stop-updating` there. Most
+repositories do not have the second label yet; create it first with
+`gh label create stop-updating -R <owner>/<repo>`. When it does not say "Enabled", Renovate does
+not merge the pull request and does not need the second label.
+
+A repository whose own workflow merges dependency updates without calling `auto-merge-deps.yml`
+or `dependency-merge-controller` ignores the hold labels, and the sweep can come too late there.
+On 2026-12-22 these were lufox-digital.github.io, timalytics, ansible_role_client_base and
+docker-node-webserver. To hold a pull request there, convert it to a draft.
+
+The label is not an immediate stop everywhere. In a repository whose caller of
+`auto-merge-deps.yml` does not start on the `labeled` event, a pull request that is already
+armed or queued can still merge until the next sweep, about 30 minutes or more when GitHub
+delays the schedule. To stop it at once, set the labels and then: if it is in the merge queue,
+remove it from the queue on its page; if auto-merge is armed, run
+`gh pr merge --disable-auto <pull request URL>`.
+
+A caller of `auto-merge-deps.yml` closes this gap with
+`types: [opened, synchronize, reopened, labeled, auto_merge_enabled]` under
+`pull_request_target`, as this repository's own trigger does. In a repository that follows a
+template, change `templates/<template>/.github/workflows/auto-merge-deps.yml` here instead,
+because a sync overwrites an edit in the consumer; the section "Template-drift sync" says how
+the change reaches the consumers. A caller job whose own `if:` admits only bot actors
+also has to admit `labeled` and `auto_merge_enabled` events caused by a person.
+
+Removing the label releases the pull request: when its head commit is already approved and
+green, automation can enqueue it without another step. So review a held pull request first and
+remove the label (and `stop-updating`, if set) last. When nothing merges it afterwards, approve and merge or enqueue it by hand.
+
 ## Central merge queue
 
 `auto-merge-deps.yml` approves a Renovate update and waits at most 15 minutes

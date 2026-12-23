@@ -10,7 +10,9 @@ what changed there (git status), refuses any change outside .github/, and:
 
   1. reads the branch sync/template-<template>. When a commit on it was not
      made by the sync bot, it stops and changes nothing. When the branch and
-     its open pull request already carry this change, it stops too,
+     its open pull request already carry this change, it stops too. When an
+     open sync pull request carries a hold label, it stops and exits non-zero,
+     because the pull request that replaces it would carry no label,
   2. otherwise closes the open sync pull request, deletes the branch, and
      creates it again at the head of the default branch,
   3. commits the changed files to it with the GraphQL createCommitOnBranch
@@ -153,7 +155,7 @@ def own_open_prs(repo: str, branch: str) -> list[dict]:
     """Open PRs from branch in repo itself; a fork's branch of the same name is not ours."""
     owner = repo.split("/")[0].lower()
     prs = json.loads(gh("pr", "list", "-R", repo, "--head", branch, "--state", "open",
-                        "--json", "number,url,id,isCrossRepository,headRepositoryOwner"))
+                        "--json", "number,url,id,isCrossRepository,headRepositoryOwner,labels"))
     return [p for p in prs if not p["isCrossRepository"]
             and p["headRepositoryOwner"]["login"].lower() == owner]
 
@@ -225,6 +227,13 @@ def main(argv: list[str]) -> int:
     if exists and branch_head and branch_files == wanted_files(changes) and prs:
         print(f"[{repo}] {prs[0]['url']} already carries this change")
         return 0 if dry_run else land(repo, prs[0]["number"], prs[0]["url"], branch_head)
+    for p in prs:
+        held = HOLD_LABELS & {label["name"] for label in p.get("labels", [])}
+        if held:
+            # The pull request that replaces it would carry no label and merge.
+            print(f"[{repo}] {p['url']} is held by label {', '.join(sorted(held))}; "
+                  "left open, nothing written", file=sys.stderr)
+            return 1
     if dry_run:
         print(f"[{repo}] dry run: nothing committed")
         return 0
