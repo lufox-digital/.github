@@ -129,15 +129,19 @@ file sets it and no open pull request carries it.
 Renovate does not read these labels. The body of its pull request says under "Automerge" whether
 it may merge the update. When it says "Enabled", Renovate can merge or enqueue the pull request
 on its own later run although the hold label is set. It leaves a pull request alone that carries
-the label `stop-updating`, so set both `deps-no-automerge` and `stop-updating` there. Most
-repositories do not have the second label yet; create it first with
-`gh label create stop-updating -R <owner>/<repo>`. When it does not say "Enabled", Renovate does
+the label `stop-updating`, so set both `deps-no-automerge` and `stop-updating` there. Either
+label can be missing in a repository; create a missing one first with
+`gh label create <label> -R <owner>/<repo>`. When it does not say "Enabled", Renovate does
 not merge the pull request and does not need the second label.
 
 A repository whose own workflow merges dependency updates without calling `auto-merge-deps.yml`
 or `dependency-merge-controller` ignores the hold labels, and the sweep can come too late there.
-On 2026-12-22 these were lufox-digital.github.io, timalytics, ansible_role_client_base and
-docker-node-webserver. To hold a pull request there, convert it to a draft.
+docker-node-webserver is such a repository: its workflow merges a new update within seconds when
+no check is pending. To hold updates there, run
+`gh workflow disable auto-merge-deps.yml -R lufox-digital/docker-node-webserver`; while it is
+disabled, merge them by hand. A run that has already started still merges. To end the hold, run
+the same command with `enable` instead of `disable`; the workflow then handles an update opened in
+the meantime only after its next push or reopen.
 
 The label is not an immediate stop everywhere. In a repository whose caller of
 `auto-merge-deps.yml` does not start on the `labeled` event, a pull request that is already
