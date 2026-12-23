@@ -1121,7 +1121,7 @@ class ListingTest(unittest.TestCase):
         programs = module.Programs()
         self.assertIn("pending: [.[]", programs.checks_select)
         self.assertIn("statusCheckRollup", programs.checks_query)
-        # The oid of the commit the checks belong to is added to the query, to compare it with the head.
+        # The oid of the commit the checks belong to, which the job compares with the head.
         self.assertIn("commit { oid statusCheckRollup", programs.checks_query)
         self.assertIn("deps-no-automerge", programs.hold_select)
 

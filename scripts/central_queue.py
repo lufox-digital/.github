@@ -255,9 +255,6 @@ class Programs:
         self.checks_query = yq(MERGE_STEP + " | .env.CHECKS_QUERY")
         self.checks_select = yq(MERGE_STEP + " | .env.CHECKS_SELECT")
         self.hold_select = yq(LABEL_STEP + " | .env.HOLD_SELECT")
-        # auto-merge-deps.yml is pinned by a contract test, so its query is not edited: the oid of the
-        # commit the checks belong to is added here, to compare it with the head that gets enqueued.
-        self.checks_query = self.checks_query.replace("commit { statusCheckRollup", "commit { oid statusCheckRollup", 1)
         if not (self.checks_query and self.checks_select and self.hold_select) or "null" in (
                 self.checks_query, self.checks_select, self.hold_select):
             raise Unreadable(f"{WORKFLOW.name} no longer carries CHECKS_QUERY, CHECKS_SELECT and HOLD_SELECT")
