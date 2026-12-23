@@ -109,8 +109,10 @@ class ShardTest(unittest.TestCase):
 
     def test_a_job_gets_a_minute_per_covered_mutant_and_never_less_than_the_input(self):
         self.checkout({"huge.go": (500, 9), "big.go": (206, 90), "a.go": (30, 0)})
-        _, shards, _ = self.plan("250")
+        result, shards, _ = self.plan("250")
         self.assertEqual({s["files"][0]: s["timeout"] for s in shards}, {"huge.go": 360, "big.go": 206, "a.go": 120})
+        self.assertIn("its job may run 360 minutes", result.stderr)
+        self.assertRegex(result.stderr, r"shard \d: 206 mutants, at most 206 minutes, big\.go")
         # A run in one job counts all of its mutants.
         self.assertEqual([s["timeout"] for s in self.plan("1000")[1]], [360])
         # The input is a lower bound, also above the limit of a hosted runner.

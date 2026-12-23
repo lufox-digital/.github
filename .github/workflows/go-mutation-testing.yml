@@ -49,7 +49,7 @@ on:
         type: string
         default: ".gremlins.yaml"
       timeout-minutes:
-        description: "Job timeout in minutes. In full mode this is the lower bound: a job with more covered mutants than that gets one minute per covered mutant, up to 360, the limit of a GitHub-hosted runner. With mutants-per-job 0 it applies as given."
+        description: "Job timeout in minutes. In full mode this is the lower bound: a job with more covered mutants than that gets one minute per covered mutant, up to 360, the longest a GitHub-hosted runner allows. With mutants-per-job 0 it applies as given."
         type: number
         default: 120
       diff-only:
@@ -195,7 +195,7 @@ jobs:
 
           def timeout(mutants):
               # The number of mutants says little about the run time: in go-cron one
-              # costs 0.6 to 28 seconds of a job, depending on the file. A minute each
+              # costs 0.4 to 28 seconds of a job, depending on the file. A minute each
               # leaves room for a slower runner and for more mutants; a hosted runner
               # stops a job after 360 minutes.
               return max(minutes, min(360, mutants))
