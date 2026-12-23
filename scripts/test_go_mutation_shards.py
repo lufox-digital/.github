@@ -107,11 +107,11 @@ class ShardTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(shards, [{"id": 1, "of": 1, "files": []}])
 
-    def test_a_file_above_the_limit_gets_its_own_job_and_a_warning(self):
+    def test_a_file_above_the_limit_gets_its_own_job_and_a_notice(self):
         self.checkout({"big.go": (25, 0), "a.go": (2, 0), "b.go": (2, 0)})
         result, shards, _ = self.plan()
         self.assertEqual([s["files"] for s in shards if "big.go" in s["files"]], [["big.go"]])
-        self.assertIn("::warning::big.go holds 25 mutants", result.stdout + result.stderr)
+        self.assertIn("::notice::big.go holds 25 mutants", result.stdout + result.stderr)
 
     def test_no_job_exceeds_the_limit_when_the_sizes_do_not_divide_evenly(self):
         self.checkout({f"{n}.go": (6, 0) for n in "abcde"})

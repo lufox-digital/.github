@@ -65,9 +65,9 @@ on:
         type: number
         default: 60
       mutants-per-job:
-        description: "Full mode only: split the run into jobs of at most this many covered mutants, by file. A run that fits stays in one job. Each job has the timeout of timeout-minutes. 0 keeps every run in one job."
+        description: "Full mode only: split the run into jobs of at most this many covered mutants, by file. A run that fits stays in one job. Each job has the timeout of timeout-minutes: in go-cron a mutant costs 0.4 to 23 seconds of a job, depending on the file. 0 keeps every run in one job."
         type: number
-        default: 450
+        default: 250
       setup-bun:
         description: "Install Bun before running pre-build-cmd."
         type: boolean
@@ -214,7 +214,7 @@ jobs:
               shards = [[]]  # one job, no file list: gremlins mutates everything its config allows
           for name, mutants in cost.items():
               if mutants > limit:
-                  print(f"::warning::{name} holds {mutants} mutants, more than mutants-per-job ({limit}); "
+                  print(f"::notice::{name} holds {mutants} mutants, more than mutants-per-job ({limit}); "
                         "one file is never split, so its job can run into timeout-minutes", file=sys.stderr)
           for i, names in enumerate(shards, 1):
               print(f"shard {i}: {sum(cost[n] for n in names) if names else total} mutants, {' '.join(names) or 'all files'}",
