@@ -202,6 +202,41 @@ jobs:
         run: |
           set -euo pipefail
 
+          # Takes a held pull request out of the merge queue and clears its
+          # auto-merge request, which is armed when $1 is "true". Sets LEVEL and
+          # CLEARED for the message.
+          clear_held() {
+            local queued
+            LEVEL=notice
+            CLEARED=""
+            # `gh pr view --json` has no isInMergeQueue field, and gh refuses
+            # --disable-auto for a queued pull request, so the queue comes first.
+            if ! queued=$(gh api graphql -f url="$PR_URL" \
+                   -f query="$QUEUE_QUERY" \
+                   --jq '.data.resource | if .isInMergeQueue then .id else "" end' 2>/dev/null); then
+              LEVEL=warning
+              CLEARED="$CLEARED The merge queue could not be read, so it may still be queued."
+            elif [ -n "$queued" ]; then
+              if gh api graphql -f id="$queued" --silent \
+                   -f query="$DEQUEUE_MUTATION"; then
+                CLEARED="$CLEARED It was removed from the merge queue."
+              else
+                LEVEL=warning
+                CLEARED="$CLEARED Removing it from the merge queue failed, so it may still be queued."
+              fi
+            fi
+            if [ "$1" = "true" ]; then
+              if gh pr merge --disable-auto "$PR_URL"; then
+                CLEARED="$CLEARED The armed auto-merge request was cleared."
+              else
+                LEVEL=warning
+                CLEARED="$CLEARED Clearing the armed auto-merge request failed, so it may still be armed."
+              fi
+            fi
+          }
+          # "Enable auto-merge" does the same for a label set while it merges.
+          { declare -f clear_held; declare -p QUEUE_QUERY DEQUEUE_MUTATION HOLD_SELECT; } > "$RUNNER_TEMP/clear-held.sh"
+
           if ! PR_JSON=$(gh pr view "$PR_URL" --json labels,autoMergeRequest,headRefOid 2>/dev/null) ||
              ! STATE=$(printf '%s' "$PR_JSON" | jq -ce "$HOLD_SELECT" 2>/dev/null); then
             echo "::warning::Could not read the labels of the pull request - not approved, not merged."
@@ -211,32 +246,7 @@ jobs:
 
           HOLD=$(printf '%s' "$STATE" | jq -r '.hold | join(", ")')
           if [ -n "$HOLD" ]; then
-            LEVEL=notice
-            CLEARED=""
-            # `gh pr view --json` has no isInMergeQueue field, and gh refuses
-            # --disable-auto for a queued pull request, so the queue comes first.
-            if ! QUEUED=$(gh api graphql -f url="$PR_URL" \
-                   -f query="$QUEUE_QUERY" \
-                   --jq '.data.resource | if .isInMergeQueue then .id else "" end' 2>/dev/null); then
-              LEVEL=warning
-              CLEARED="$CLEARED The merge queue could not be read, so it may still be queued."
-            elif [ -n "$QUEUED" ]; then
-              if gh api graphql -f id="$QUEUED" --silent \
-                   -f query="$DEQUEUE_MUTATION"; then
-                CLEARED="$CLEARED It was removed from the merge queue."
-              else
-                LEVEL=warning
-                CLEARED="$CLEARED Removing it from the merge queue failed, so it may still be queued."
-              fi
-            fi
-            if [ "$(printf '%s' "$STATE" | jq -r '.armed')" = "true" ]; then
-              if gh pr merge --disable-auto "$PR_URL"; then
-                CLEARED="$CLEARED The armed auto-merge request was cleared."
-              else
-                LEVEL=warning
-                CLEARED="$CLEARED Clearing the armed auto-merge request failed, so it may still be armed."
-              fi
-            fi
+            clear_held "$(printf '%s' "$STATE" | jq -r '.armed')"
             echo "::$LEVEL::Held by $HOLD - not approved, not merged.$CLEARED"
             echo "proceed=false" >> "$GITHUB_OUTPUT"
             exit 0
@@ -428,6 +438,35 @@ jobs:
             esac
           }
 
+          # A hold label set between the last read and the call that arms or
+          # enqueues: the run of that label may have looked at the queue before
+          # this pull request was in it. So the labels are read once more after
+          # that call. A read that fails says nothing about the labels.
+          # shellcheck source=/dev/null
+          . "$RUNNER_TEMP/clear-held.sh"
+          clear_if_held_meanwhile() {
+            local json state="" hold attempt
+            for attempt in 1 2 3 4; do
+              if json=$(gh pr view "$PR_URL" --json labels,autoMergeRequest 2>/dev/null) &&
+                 state=$(printf '%s' "$json" | jq -ce "$HOLD_SELECT" 2>/dev/null); then
+                break
+              fi
+              state=""
+              if [ "$attempt" != 4 ]; then
+                sleep 10
+              fi
+            done
+            if [ -z "$state" ]; then
+              echo "::warning::Could not read the labels after the merge call. If a hold label was set meanwhile, the pull request can still merge; check it. The scheduled central-merge-queue.yml of lufox-digital/.github reads the labels again."
+              return
+            fi
+            hold=$(printf '%s' "$state" | jq -r '.hold | join(", ")')
+            if [ -n "$hold" ]; then
+              clear_held "$(printf '%s' "$state" | jq -r '.armed')"
+              echo "::$LEVEL::Held by $hold, set while this job ran.${CLEARED:- It is neither queued nor armed now.}"
+            fi
+          }
+
           # Sets HEAD_STATE to "same", "moved" when a commit was pushed after the
           # one this run approved, or "unread". A push raises its own event: a
           # bot's push has its own run, which owns the auto-merge request from
@@ -588,6 +627,7 @@ jobs:
               exit 0
             fi
             if gh pr merge --auto "$STRATEGY" --match-head-commit "$HEAD_SHA" "$PR_URL" 2>"$RUNNER_TEMP/automerge.err"; then
+              clear_if_held_meanwhile
               exit 0
             fi
             sed 's/^/  /' "$RUNNER_TEMP/automerge.err" >&2 || true
@@ -754,6 +794,7 @@ jobs:
                          elif .autoMergeRequest != null then "armed \(.mergeStateStatus)"
                          else "open \(.mergeStateStatus)" end' 2>/dev/null) || [ -z "$LANDED" ]; then
             echo "::notice::Could not read the pull request back after the merge call - check whether it merged."
+            clear_if_held_meanwhile
             exit 0
           fi
           case "$LANDED" in
@@ -775,3 +816,7 @@ jobs:
               ;;
             *) echo "::warning::The merge call succeeded but the pull request is still open (mergeStateStatus ${LANDED#open }) - approved, not merged." ;;
           esac
+          # A merge that is done cannot be taken back.
+          if [ "$LANDED" != merged ]; then
+            clear_if_held_meanwhile
+          fi

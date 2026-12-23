@@ -316,7 +316,7 @@ class LabelStepTest(unittest.TestCase):
             output = tmp / "output"
             output.touch()
             env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "STUB_DIR": str(tmp),
-                   "GITHUB_OUTPUT": str(output), "PR_URL": self.URL,
+                   "GITHUB_OUTPUT": str(output), "RUNNER_TEMP": str(tmp), "PR_URL": self.URL,
                    "HEAD_SHA": HEAD, "REPO": "lufox-digital/example", "PR_NUMBER": "1",
                    "HELD_IN_EVENT": "true" if held_in_event else "false",
                    "QUEUE_QUERY": expression(LABELS_STEP + " | .env.QUEUE_QUERY"),
