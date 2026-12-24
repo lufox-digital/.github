@@ -1,14 +1,14 @@
 # Enqueues approved, green Renovate pull requests on merge-queue branches,
-# organisation-wide, every 30 minutes (#639).
+# organisation-wide, every 15 minutes (#639).
 #
-# auto-merge-deps.yml approves a Renovate update and waits at most
-# checks-timeout-minutes (15) for its checks. On a repository whose CI takes
-# hours the run ends "approved, not merged" and nothing starts the pull request
-# again. This job closes that gap from one place instead of one trigger per
-# caller: it lists the open Renovate pull requests of the organisation whose
-# base branch has a merge queue, re-checks every condition auto-merge-deps.yml
-# checks (the script reads its check programs from that file) and enqueues the
-# ones that pass. See scripts/central_queue.py for the list of conditions.
+# auto-merge-deps.yml approves a Renovate update on such a branch and ends
+# without waiting for its checks. This job enqueues it, from one place instead
+# of one trigger per caller: it lists the open Renovate pull requests of the
+# organisation whose base branch has a merge queue, checks every condition
+# auto-merge-deps.yml checks before a merge (the script reads its check programs
+# from that file) and enqueues the ones that pass. When it does not run, these
+# updates stay approved and open. See scripts/central_queue.py for the list of
+# conditions.
 #
 # Authentication: the org GitHub App behind the org secrets PROJECT_APP_ID and
 # PROJECT_APP_PRIVATE_KEY, the one auto-merge-deps.yml and template-sync.yml
@@ -27,8 +27,9 @@ name: Central merge queue
 
 on:
   schedule:
-    # Every 30 minutes, off the top of the hour where the scheduler is busiest.
-    - cron: "7,37 * * * *"
+    # Every 15 minutes, off the top of the hour where the scheduler is busiest.
+    # This interval is how long a green Renovate update waits for the queue.
+    - cron: "7,22,37,52 * * * *"
   workflow_dispatch:
     inputs:
       dry-run:

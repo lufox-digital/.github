@@ -108,7 +108,7 @@ labels, so the automation takes both away from a held pull request, whoever crea
 - `auto-merge-deps.yml` reads the labels before it approves and again right before it arms or
   merges. A run whose event already carries the label never approves; it clears when
   auto-merge is armed or the event is `labeled`.
-- `scripts/hold_sweep.py` runs first in `central-merge-queue.yml`, every 30 minutes, and clears
+- `scripts/hold_sweep.py` runs first in `central-merge-queue.yml`, every 15 minutes, and clears
   every open pull request of the organisation that carries a hold label. The callers need no
   change for it. A `workflow_dispatch` of that workflow is a dry run unless you set `dry-run`
   to false.
@@ -141,7 +141,7 @@ docker-node-webserver. To hold a pull request there, convert it to a draft.
 
 The label is not an immediate stop everywhere. In a repository whose caller of
 `auto-merge-deps.yml` does not start on the `labeled` event, a pull request that is already
-armed or queued can still merge until the next sweep, about 30 minutes or more when GitHub
+armed or queued can still merge until the next sweep, about 15 minutes or more when GitHub
 delays the schedule. To stop it at once, set the labels and then: if it is in the merge queue,
 remove it from the queue on its page; if auto-merge is armed, run
 `gh pr merge --disable-auto <pull request URL>`.
@@ -160,10 +160,15 @@ remove the label (and `stop-updating`, if set) last. When nothing merges it afte
 
 ## Central merge queue
 
-`auto-merge-deps.yml` approves a Renovate update and waits at most 15 minutes
-for its checks, so on a merge-queue branch with a slow CI the run ends
-"approved, not merged" (#639). `.github/workflows/central-merge-queue.yml` runs
-every 30 minutes (minute 7 and 37) and on `workflow_dispatch` (the `dry-run`
+On a merge-queue branch `auto-merge-deps.yml` approves a Renovate update, clears an armed
+auto-merge request (GitHub would enqueue on the required checks alone) and ends without waiting
+for the checks (#639). It still waits, 15 minutes by default, for a Dependabot update, for a
+branch whose rules it cannot read, for a pull request whose head or auto-merge request it cannot
+read after approving it, and for a caller in another organisation. The central job is therefore what enqueues the Renovate updates this job does not
+wait for; when it does not run those stay approved and open, unless Renovate itself arms
+auto-merge again or enqueues them on a later run of its own.
+`.github/workflows/central-merge-queue.yml` runs
+every 15 minutes (minute 7, 22, 37 and 52) and on `workflow_dispatch` (the `dry-run`
 input defaults to true). It runs `scripts/central_queue.py`, which searches the
 organisation for open Renovate pull requests, keeps those whose base branch has
 a merge queue (`isMergeQueueEnabled`), re-checks the conditions of
@@ -178,15 +183,16 @@ repositories; the mint step asks for exactly these five. A refused mint fails
 the run, because without the token nothing is read or enqueued. Pull requests with a review
 that asks for changes are skipped. So is one the merge queue removed: for any reason but a person's it waits
 until 24 hours after the latest removal and is then tried once more, so a real failing
-merge_group check costs one merge-group run per day, and a new head that Renovate
-pushes after such a removal waits up to 24 hours. After a removal by a person
+merge_group check costs one merge-group run per day. After `checks_timed_out` it waits only
+2 hours, because a merge group that did not finish in time says nothing about the update. A new
+head that Renovate pushes after a removal waits as long. After a removal by a person
 (`manual`) the job does not enqueue it, a newer head included: a person enqueues
 it by hand or closes it. The latest removal decides, so a later removal with another
-reason (the queue's own, after a person requeued it) ends that hold and counts as any other removal. The job acts only where auto-merge-deps.yml is the active path. Once per run and repository it
+reason (the queue's own, after a person requeued it) ends that hold and counts as any other removal. The job acts only where auto-merge-deps.yml is the active path. At most once per run and repository it
 reads the default branch's `.github/workflows` files and skips the repository's pull requests
 when any workflow calls `dependency-merge-controller` (its prepare phase approves as
 github-actions too, and it enqueues itself; each workflow is parsed with yq and a call with `observe-only: true`, as boolean or string, does not count, since observe mode never approves or enqueues, while any other value or an expression does; a workflow file whose parsed `on:` holds only `workflow_call` is a reusable definition and calls nothing, such as this repository's own `dependency-merge-controller.yml`) or when none calls `auto-merge-deps.yml` (read from the parsed `jobs.<job>.uses`, so a quoted key counts and a line in a `run:` block does not); a failed
-read is an error for each of its pull requests. The repository decision is made once per repository when its first pull request comes up in the run's order and is cached, so a pull request of a skipped repository costs no read. The order of the pull requests is alphabetical, rotated by `GITHUB_RUN_NUMBER` modulo their count (the start index is logged), so a run cut short by its deadline does not always drop the same tail. Known limit: a repository that wraps `dependency-merge-controller` in its own reusable workflow (a file with only `workflow_call`) is not recognised as a controller user; none exists in lufox-digital (code search `dependency-merge-controller org:lufox-digital path:.github/workflows`, 2026-12-19: 6 files, the 4 outside lufox-digital/.github are triggered by `pull_request_target` or `workflow_run`). Before every gh call the script computes the time left to its deadline (`CENTRAL_QUEUE_MAX_MINUTES`), caps the call's timeout at it (90 seconds at most) and stops with the rest counted as unfinished when under 30 seconds are left. The head must also carry a completed, successful
+read is an error for each of its pull requests that is otherwise ready. The repository decision is made when the first pull request of the repository passes every other condition, before anything is cleared or enqueued, and is cached: a repository without a ready pull request costs no workflow read, and a pull request that is not ready is reported with its own reason. The order of the pull requests is alphabetical, rotated by `GITHUB_RUN_NUMBER` modulo their count (the start index is logged), so a run cut short by its deadline does not always drop the same tail. Known limit: a repository that wraps `dependency-merge-controller` in its own reusable workflow (a file with only `workflow_call`) is not recognised as a controller user; none exists in lufox-digital (code search `dependency-merge-controller org:lufox-digital path:.github/workflows`, 2026-12-19: 6 files, the 4 outside lufox-digital/.github are triggered by `pull_request_target` or `workflow_run`). Before every gh call the script computes the time left to its deadline (`CENTRAL_QUEUE_MAX_MINUTES`), caps the call's timeout at it (90 seconds at most) and stops with the rest counted as unfinished when under 30 seconds are left. The head must also carry a completed, successful
 check run named "… / Auto-merge dependency PRs" (the auto-merge-deps job leaves it on the head
 commit, measured on four open Renovate pull requests on 2026-12-19). This repository's own pull requests count too: its `auto-merge-deps.yml` is a caller when its parsed `on:` key has `pull_request_target` (the self trigger); the check run there is named "Auto-merge dependency PRs" (measured on lufox-digital/.github#659). Right before the enqueue the pull request and its checks are read again and decided again with the same function as the first time (open, draft, queued, labels, reviews, removal, checks); the checks query selects the commit oid and a result that describes another commit than the head is a skip; a different decision is the one that holds and its line says so, and an auto-merge request armed in between or a moved head is a skip. The
 search accepts a count that moved between its pages and fails only at its 1000-result
@@ -260,3 +266,15 @@ The organisation is on the GitHub Free plan and stays there (decided
 required check can sit queued for a long time while other repositories run CI;
 on 2026-12-09 required checks waited up to 160 minutes for a runner. A queued
 check is waiting for capacity, not failing: wait for it.
+
+Jobs whose result the `merge_group` run already gave for the same commit skip
+the push of the merge queue with
+`!(github.event_name == 'push' && github.actor == 'github-merge-queue[bot]')`:
+`node-test.yml` and six jobs of `go-check.yml`, listed in its header
+(`license-check` still runs there with `enable-tool-build-cache`). Without
+the `merge_group:` trigger such a caller on a merge-queue branch gets no run of
+these jobs for its default branch. Do not add the condition to a job that
+uploads code scanning results or writes a cache of the default branch, or to a
+workflow whose push run a release check reads: a run in which every job is
+skipped concludes `skipped`, not `success`, and lufox-digital/t3x-nr-vault
+requires `success` of `check-template-drift.yml`.

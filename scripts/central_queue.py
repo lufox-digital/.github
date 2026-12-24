@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Enqueue approved, green Renovate pull requests of an organisation.
 
-#639: a pull request on a merge-queue branch whose checks take hours is
-approved by auto-merge-deps.yml, which gives up waiting after 15 minutes and
-leaves it "approved, not merged". This script runs on a schedule, lists the open
-Renovate pull requests of the organisation whose base branch has a merge queue,
-re-checks every condition auto-merge-deps.yml checks and enqueues the ones that
-pass. It prints one line per pull request with the decision.
+auto-merge-deps.yml approves a Renovate pull request on a merge-queue branch and
+does not wait for its checks (#639). This script is what enqueues it: it runs on
+a schedule, lists the open Renovate pull requests of the organisation whose base
+branch has a merge queue, checks every condition auto-merge-deps.yml checks
+before a merge and enqueues the ones that pass. It prints one line per pull
+request with the decision.
 
 The conditions come from auto-merge-deps.yml, not from a copy: the check query
 and the program that reduces it (CHECKS_QUERY, CHECKS_SELECT) and the program
@@ -26,6 +26,8 @@ decision:
 - every check run and commit status of the head commit is green: none failed,
   none cancelled without a replacement, none pending, and at least one seen
 - Renovate's commit status renovate/stability-days, when there is one, passed
+- the repository calls auto-merge-deps.yml and no dependency-merge-controller that
+  enqueues itself (read last, because it takes one call per workflow file)
 
 An auto-merge request left on the pull request swallows the enqueue (the call
 succeeds and nothing happens), so it is cleared first, as auto-merge-deps.yml
@@ -261,11 +263,12 @@ class Programs:
         self.repositories: dict[tuple[str, str], str | Unreadable | None] = {}
 
     def repository_skip(self, owner: str, repo: str) -> str | None:
-        """Why this repository's pull requests are not this job's business, read once per run.
+        """Why this repository's pull requests are not this job's business, read at most once per run,
+        when the first of them is otherwise ready.
 
         The job acts only where auto-merge-deps.yml is the active path: some workflow of the default
         branch calls it, and none calls dependency-merge-controller, whose prepare phase approves
-        as github-actions too and which enqueues itself. A failed read is an error for each pull
+        as github-actions too and which enqueues itself. A failed read is an error for each ready pull
         request of the repository.
         """
         key = (owner, repo)
@@ -412,7 +415,7 @@ def candidates(org: str) -> list[dict]:
         raise Unreadable(f"the search counted {first} pull requests on its first page and {last} on its "
                          f"last and returned {len(found)}")
     if len(found) < min(first, last):
-        # A pull request that moved between two pages was missed; the next run, 30 minutes later, finds it.
+        # A pull request that moved between two pages was missed; the next run, 15 minutes later, finds it.
         print(f"::warning::The search counted {first} pull requests on its first page and {last} on its "
               f"last and returned {len(found)}; the pull requests it missed wait for the next run.")
     return found
@@ -458,6 +461,9 @@ def stability_state(pages: Any) -> str | None:
 # organisation on 2026-12-18: merged 754, checks_timed_out 159, failed_checks 27, manual 3,
 # merge_conflict 3): a createdAt and a reason, not the pull request's head.
 RETRY_AFTER = datetime.timedelta(hours=24)
+# A merge group whose checks did not finish in time says nothing about the update: with 20 jobs
+# for the whole organisation the checks may not even have got a runner.
+RETRY_AFTER_TIMEOUT = datetime.timedelta(hours=2)
 
 
 def utc(stamp: str) -> datetime.datetime:
@@ -473,8 +479,8 @@ def removed_from_queue(pr: dict, now: datetime.datetime | None = None) -> str | 
     this job does not enqueue it, a person enqueues it by hand or closes it, and the event carries
     no head, so a newer head that Renovate pushes is left to a person too. A later removal with
     another reason (the queue's own, after a person requeued it) ends that hold and counts as
-    any other removal: it holds until 24 hours after it and then the pull request is tried again;
-    a new head pushed after it waits up to 24 hours.
+    any other removal: it holds until 24 hours after it, or 2 hours for checks_timed_out, and then
+    the pull request is tried again; a new head pushed after it waits as long.
     """
     events = pr["timelineItems"]
     if not events["filteredCount"]:
@@ -485,11 +491,12 @@ def removed_from_queue(pr: dict, now: datetime.datetime | None = None) -> str | 
     removed, latest = max(dated, key=lambda pair: pair[0])
     if latest.get("reason") == "manual":
         return "removed from the queue by a person; enqueue it by hand or close it"
-    retry = removed + RETRY_AFTER
+    hold = RETRY_AFTER_TIMEOUT if latest.get("reason") == "checks_timed_out" else RETRY_AFTER
+    retry = removed + hold
     if (now or datetime.datetime.now(datetime.timezone.utc)) < retry:
         return (f"the merge queue removed it on {removed.strftime('%Y-%m-%dT%H:%M:%SZ')} "
                 f"({latest.get('reason') or 'no reason'}); "
-                f"it is tried again at most once per 24 hours, next after {retry.strftime('%Y-%m-%dT%H:%M:%SZ')}")
+                f"it is tried again at most once per {hold // datetime.timedelta(hours=1)} hours, next after {retry.strftime('%Y-%m-%dT%H:%M:%SZ')}")
     return None
 
 
@@ -646,15 +653,17 @@ def after_enqueue(answer: Any, owner: str, repo: str, number: int, head: str, gr
 
 def evaluate(programs: Programs, owner: str, repo: str, number: int, dry_run: bool) -> tuple[str, str]:
     """Return (decision, reason). Decisions: enqueue, would enqueue, skip, error."""
-    why_not_here = programs.repository_skip(owner, repo)
-    if why_not_here:
-        return "skip", why_not_here
     pr = read_pull_request(owner, repo, number)
     if not pr:
         return "skip", "the pull request is gone"
     verdict, green, state = judge(programs, owner, repo, number, pr)
     if verdict == "skip":
         return "skip", green
+    # One call per workflow file, so only for a pull request that is otherwise ready; before anything
+    # is cleared or enqueued.
+    why_not_here = programs.repository_skip(owner, repo)
+    if why_not_here:
+        return "skip", why_not_here
     head = pr["headRefOid"]
     if dry_run:
         armed = ", would clear an armed auto-merge request" if state["armed"] else ""

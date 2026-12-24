@@ -41,14 +41,16 @@ class ContractTest(unittest.TestCase):
     # the self trigger mints its merge token from (#679), and the hold labels
     # of #686: a run on a held pull request clears it, and the labels are read
     # again before and after each merge call, and the head of the event, to
-    # which the approval, the merge and an armed request are bound; action pin bumps
+    # which the approval, the merge and an armed request are bound, and the end
+    # of the wait for Renovate on a merge-queue branch, which
+    # central-merge-queue.yml enqueues; action pin bumps
     # are left out of it. The caller permission contract is
     # checked by test-permissions.sh.
     def test_legacy_reusable_is_unchanged(self):
         root = Path(__file__).resolve().parents[3]
         legacy = root / ".github/workflows/auto-merge-deps.yml"
         self.assertEqual(fingerprint(legacy.read_bytes()),
-                         "92a0346abadf7ddc2fda24edbc1894f369fadfcf750b48eb806a9e4fe79f38b2",
+                         "619a371234d2fd75a8ffe6a2d988003b05a13bfa7ce50f0d5c33160250011d02",
                          msg=".github/workflows/auto-merge-deps.yml changed beyond an action pin or "
                              "version bump. The file is frozen on purpose: revert the edit, or make it "
                              "a deliberate contract change and update this fingerprint in the same PR.")

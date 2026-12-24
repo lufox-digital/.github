@@ -81,7 +81,9 @@ case "$*" in
     cat "$d/poll-$n.json"
     # A push that lands right after this read of the checks.
     [ ! -e "$d/push-$n" ] || cp "$d/push-$n" "$d/head" ;;
-  "api repos/"*"/rules/branches/"*) cat "$d/rules.json" 2>/dev/null || echo '[]' ;;
+  "api repos/"*"/rules/branches/"*)
+    [ ! -e "$d/rules.fail" ] || { echo "HTTP 502" >&2; exit 1; }
+    cat "$d/rules.json" 2>/dev/null || echo '[]' ;;
   "api repos/"*) cat "$d/repo.json" 2>/dev/null || echo '{"allow_squash_merge":false,"allow_merge_commit":true,"allow_auto_merge":false}' ;;
   "pr view "*isInMergeQueue*)
     # The real gh refuses this field: `Unknown JSON field: "isInMergeQueue"`.
@@ -106,7 +108,9 @@ case "$*" in
     answer=$(head -n 1 "$d/head.reads"); sed -i 1d "$d/head.reads"
     [ "$answer" != fail ] || { echo "HTTP 502" >&2; exit 1; }
     echo "${answer:-$(cat "$d/head")}" ;;
-  "pr view "*autoMergeRequest*) [ -e "$d/armed" ] && echo true || echo false ;;
+  "pr view "*autoMergeRequest*)
+    [ ! -e "$d/armed.fail" ] || exit 1
+    [ -e "$d/armed" ] && echo true || echo false ;;
   "pr merge --disable-auto "*)
     echo "$* after poll $(cat "$d/graphql.count" 2>/dev/null || echo 0)" >> "$d/merges"
     [ ! -e "$d/disable.fail" ] || exit 1
@@ -216,20 +220,22 @@ def merge_call(poll, flags="--merge"):
 
 
 def gate(polls, rules=None, readback=None, fail=(), labels=(), repo=None, head=HEAD, armed=False,
-         head_after=None, head_reads=(), late=(), late_fails=0, queue_lag=0):
+         head_after=None, head_reads=(), late=(), late_fails=0, queue_lag=0, author="dependabot[bot]",
+         owner="lufox-digital"):
     """Run the step script; return (exit code, output, merge calls, polls made).
 
     `rules` is the base branch's rule list, `readback` the pull request as
     the GraphQL read-back returns it after the merge call (default: merged).
     `fail` names stubbed calls that fail: "readback", "disable", "labels", "head",
-    "dequeue", "queue". `late` are hold labels set after the last read and before
+    "dequeue", "queue", "rules", "armed" (reading the auto-merge request). `late` are hold labels set after the last read and before
     the merge call; the first `late_fails` reads after that call fail, and the
     first `queue_lag` reads of the queue do not show the entry yet.
     `labels` are the labels right before the merge, `repo` the repository settings.
     `head` is the pull request's head while the step runs, `armed` whether an
     auto-merge request exists. `head_after` = (n, oid) moves the head once the
     checks were read n times. `head_reads` are the answers of the first reads of
-    the head, "" for a failed one. Polls without a commit describe HEAD.
+    the head, "" for a failed one. Polls without a commit describe HEAD. `author`
+    opened the pull request, in a repository of `owner`.
     """
     script = yq(STEP + " | .run")
     env_block = json.loads(yq(STEP + " | .env | to_json"))
@@ -265,7 +271,8 @@ def gate(polls, rules=None, readback=None, fail=(), labels=(), repo=None, head=H
             "RUNNER_TEMP": stub_dir,
             "PR_URL": "https://github.com/lufox-digital/example/pull/1",
             "GH_TOKEN": "stub",
-            "REPO": "netresearch/example",
+            "REPO": f"{owner}/example",
+            "PR_AUTHOR": author,
             "BASE_REF": "main",
             "STRATEGY_OVERRIDE": "",
             "CHECKS_TIMEOUT_MINUTES": "1",
@@ -580,6 +587,47 @@ class GateTest(unittest.TestCase):
             with self.subTest(reads=reads):
                 code, output, merges, polls = gate([load("t3x-nr-vault-478")], head_reads=reads)
                 self.assertEqual((code, merges), (0, [merge_call(1)]), output)
+
+    QUEUE = [{"type": "merge_queue"}, {"type": "required_status_checks"}]
+    DISABLE = "pr merge --disable-auto https://github.com/lufox-digital/example/pull/1 after poll 0"
+
+    def test_a_renovate_pull_request_on_a_merge_queue_is_left_to_the_central_job(self):
+        # Pending, failed or green: nothing is polled, enqueued or armed.
+        self.assertEqual(yq(STEP + " | .env.PR_AUTHOR").strip(), "${{ github.event.pull_request.user.login }}")
+        for checks in ("t3x-nr-llm-1197", "t3x-contexts-221", "t3x-nr-vault-478"):
+            for repo in (None, self.NATIVE["repo"]):
+                with self.subTest(checks=checks, repo=repo):
+                    code, output, merges, polls = gate([load(checks)], rules=self.QUEUE, repo=repo,
+                                                       author="renovate[bot]")
+                    self.assertEqual((code, merges, polls), (0, [], 0), output)
+                    self.assertIn("::notice::Approved. central-merge-queue.yml of lufox-digital/.github enqueues it "
+                                  "once every check is green.", output)
+
+    def test_the_request_renovate_armed_is_cleared_before_the_run_ends(self):
+        # GitHub would enqueue it on the required checks alone.
+        code, output, merges, polls = gate([load("t3x-contexts-221")], rules=self.QUEUE, armed=True,
+                                           author="renovate[bot]")
+        self.assertEqual((code, merges, polls), (0, [self.DISABLE], 0), output)
+        self.assertIn("::notice::Approved. central-merge-queue.yml", output)
+        code, output, merges, polls = gate([load("t3x-contexts-221")], rules=self.QUEUE, armed=True,
+                                           author="renovate[bot]", fail=("disable",))
+        self.assertEqual((code, merges, polls), (0, [self.DISABLE], 0), output)
+        self.assertIn("Auto-merge request could not be cleared", output)
+        self.assertNotIn("central-merge-queue.yml", output)
+
+    def test_what_the_central_job_does_not_enqueue_is_still_waited_for(self):
+        renovate = {"author": "renovate[bot]", "rules": self.QUEUE}
+        for name, settings in (
+                ("Dependabot", {**renovate, "author": "dependabot[bot]"}),
+                ("another organisation", {**renovate, "owner": "example"}),
+                ("no merge queue", {**renovate, "rules": [{"type": "required_status_checks"}]}),
+                ("unreadable rules", {**renovate, "fail": ("rules",)}),
+                ("unreadable head", {**renovate, "fail": ("head",)}),
+                ("unreadable auto-merge request", {**renovate, "fail": ("armed",)})):
+            with self.subTest(name):
+                code, output, merges, polls = gate([load("t3x-nr-llm-1197"), load("t3x-nr-vault-478")], **settings)
+                self.assertEqual((code, merges, polls), (0, [merge_call(2)], 2), output)
+                self.assertNotIn("central-merge-queue.yml", output)
 
     def test_merge_is_read_back(self):
         code, output, merges, polls = gate([load("t3x-nr-vault-478")])
