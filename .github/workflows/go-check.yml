@@ -20,6 +20,15 @@
 #       secrets:
 #         CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
 #
+# MERGE QUEUE: govulncheck, smoke-test, fuzz, license-check, integration-tests
+# and e2e-tests do not run on the push with which the merge queue lands a
+# group (actor github-merge-queue[bot]), because the merge_group run tested the
+# same commit; license-check still runs there with enable-tool-build-cache. A
+# caller on a merge-queue branch therefore needs the `merge_group:` trigger.
+# build-test, golangci-lint and gosec run on every push: they write the caches,
+# the unit coverage and the code scanning result of the default branch. A push
+# by anyone else runs every job.
+#
 # SECURITY: every caller-supplied input that lands in a `run:` step is
 # pushed through the `env:` block so it cannot break out of its argument
 # position via quoting/metacharacters.
@@ -422,7 +431,7 @@ jobs:
 
   govulncheck:
     name: govulncheck
-    if: ${{ inputs.enable-govulncheck }}
+    if: ${{ inputs.enable-govulncheck && !(github.event_name == 'push' && github.actor == 'github-merge-queue[bot]') }} # zizmor: ignore[bot-conditions] -- the actor only skips a job
     runs-on: ${{ inputs.runs-on }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     permissions:
@@ -600,7 +609,7 @@ jobs:
 
   smoke-test:
     name: Smoke Tests (fast feedback)
-    if: ${{ inputs.enable-smoke-fast-feedback && inputs.enable-build-test }}
+    if: ${{ inputs.enable-smoke-fast-feedback && inputs.enable-build-test && !(github.event_name == 'push' && github.actor == 'github-merge-queue[bot]') }} # zizmor: ignore[bot-conditions] -- the actor only skips a job
     runs-on: ${{ inputs.runs-on }}
     timeout-minutes: ${{ inputs.smoke-timeout-minutes }}
     permissions:
@@ -644,7 +653,7 @@ jobs:
 
   fuzz:
     name: Fuzz (corpus replay)
-    if: ${{ inputs.enable-fuzz }}
+    if: ${{ inputs.enable-fuzz && !(github.event_name == 'push' && github.actor == 'github-merge-queue[bot]') }} # zizmor: ignore[bot-conditions] -- the actor only skips a job
     runs-on: ${{ inputs.runs-on }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     permissions:
@@ -691,7 +700,9 @@ jobs:
 
   license-check:
     name: License Scan
-    if: ${{ inputs.enable-license-check }}
+    # With the tool build cache this job runs on that push too: only a push to
+    # the default branch saves the cache.
+    if: ${{ inputs.enable-license-check && (inputs.enable-tool-build-cache || !(github.event_name == 'push' && github.actor == 'github-merge-queue[bot]')) }} # zizmor: ignore[bot-conditions] -- the actor only skips a job
     runs-on: ${{ inputs.runs-on }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     permissions:
@@ -773,7 +784,7 @@ jobs:
 
   integration-tests:
     name: Integration Tests
-    if: ${{ inputs.enable-integration-tests }}
+    if: ${{ inputs.enable-integration-tests && !(github.event_name == 'push' && github.actor == 'github-merge-queue[bot]') }} # zizmor: ignore[bot-conditions] -- the actor only skips a job
     runs-on: ${{ inputs.runs-on }}
     timeout-minutes: ${{ inputs.integration-timeout-minutes }}
     permissions:
@@ -830,7 +841,7 @@ jobs:
 
   e2e-tests:
     name: E2E Tests
-    if: ${{ inputs.enable-e2e-tests }}
+    if: ${{ inputs.enable-e2e-tests && !(github.event_name == 'push' && github.actor == 'github-merge-queue[bot]') }} # zizmor: ignore[bot-conditions] -- the actor only skips a job
     runs-on: ${{ inputs.runs-on }}
     timeout-minutes: ${{ inputs.e2e-timeout-minutes }}
     permissions:

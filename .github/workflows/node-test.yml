@@ -21,6 +21,11 @@
 #       with:
 #         test-matrix: '["20","22","24"]'
 #
+# MERGE QUEUE: the job does not run on the push with which the merge queue lands
+# a group (actor github-merge-queue[bot]), because the merge_group run tested
+# the same commit. A caller on a merge-queue branch therefore needs the
+# `merge_group:` trigger. A push by anyone else runs the job.
+#
 # SECURITY: caller-supplied commands are routed through `env:` and run via
 # `bash -c "$VAR"`, so the caller can't break out of argument position via
 # quoting/metacharacters. Third-party actions are SHA-pinned, harden-runner
@@ -119,6 +124,7 @@ permissions: {}
 jobs:
   node-test:
     name: test (node ${{ matrix.node }})
+    if: ${{ !(github.event_name == 'push' && github.actor == 'github-merge-queue[bot]') }} # zizmor: ignore[bot-conditions] -- the actor only skips a job
     runs-on: ${{ inputs.runs-on }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     permissions:

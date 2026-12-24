@@ -264,3 +264,14 @@ The organisation is on the GitHub Free plan and stays there (decided
 required check can sit queued for a long time while other repositories run CI;
 on 2026-12-09 required checks waited up to 160 minutes for a runner. A queued
 check is waiting for capacity, not failing: wait for it.
+
+Jobs whose result the `merge_group` run already gave for the same commit skip
+the push of the merge queue with
+`!(github.event_name == 'push' && github.actor == 'github-merge-queue[bot]')`:
+`node-test.yml` and six jobs of `go-check.yml`, listed in its header. Without
+the `merge_group:` trigger such a caller on a merge-queue branch gets no run of
+these jobs for its default branch. Do not add the condition to a job that
+uploads code scanning results or writes a cache of the default branch, or to a
+workflow whose push run a release check reads: a run in which every job is
+skipped concludes `skipped`, not `success`, and lufox-digital/t3x-nr-vault
+requires `success` of `check-template-drift.yml`.
