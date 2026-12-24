@@ -384,7 +384,7 @@ class DecisionTest(unittest.TestCase):
         self.assertIn("Starting at index 2 of 4 (run 6)", output)
         order = [line.split(":")[0] for line in output.splitlines() if ": would enqueue" in line]
         self.assertEqual(order, [f"{ORG}/example#3", f"{ORG}/other#4", f"{ORG}/example#1", f"{ORG}/example#2"])
-        # The repository decision is made when its first pull request comes up, so it follows the
+        # The repository decision is made for its first ready pull request, so it follows the
         # rotated order: run 3 starts at other#4, and that repository's workflows are read first.
         code, output, calls = run_script(scenario(search=search), "--dry-run", env={"GITHUB_RUN_NUMBER": "3"})
         workflow_reads = [c["path"] for c in calls if c["kind"] == "workflows"]
@@ -527,6 +527,33 @@ class DecisionTest(unittest.TestCase):
         code, output, calls = run_script(scenario(search=search), "--dry-run")
         self.assertEqual(code, 0, output)
         self.assertEqual(len([c for c in calls if c["kind"] == "workflows"]), 2, output)
+
+    def test_no_workflow_is_read_for_a_pull_request_that_is_not_ready(self):
+        for name, scn in (
+                ("held", scenario(pr=pull_request(labels={"nodes": [{"name": "deps-major"}]}))),
+                ("not approved", scenario(pr=pull_request(reviews={"nodes": []}))),
+                ("a failed check", scenario(checks=load("t3x-contexts-221"))),
+                ("a pending check", scenario(checks=load("t3x-nr-llm-1197")))):
+            for broken in (None, "list"):
+                with self.subTest(name, broken=broken):
+                    code, output, calls = run_script({**scn, "workflows_fail": broken})
+                    self.assertEqual(code, 0, output)
+                    self.assertIn("example#1: skip - ", output)
+                    self.assertNotIn("workflows", kinds(calls), output)
+
+    def test_the_repository_is_decided_before_an_armed_request_is_cleared(self):
+        armed = pull_request(autoMergeRequest={"enabledAt": "2026-12-18T07:00:00Z"})
+        for name, change, code_wanted, line in (
+                ("the controller", {"workflows": {"a.yml": CALLER, "c.yml": CONTROLLER}}, 0,
+                 "example#1: skip - repository uses dependency-merge-controller; it enqueues itself"),
+                ("no caller", {"workflows": {}}, 0, "example#1: skip - repository has no workflow calling"),
+                ("unreadable workflows", {"workflows_fail": "file"}, 1, "example#1: error - unreadable: ")):
+            for args in ((), ("--dry-run",)):
+                with self.subTest(name, args=args):
+                    code, output, calls = run_script(scenario(pr=armed, **change), *args)
+                    self.assertEqual(code, code_wanted, output)
+                    self.assertIn(line, output)
+                    self.assertEqual(changes(calls), [], output)
 
     def test_the_auto_merge_deps_job_must_have_succeeded_on_the_head(self):
         def without(pages, keep):

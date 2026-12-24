@@ -26,6 +26,8 @@ decision:
 - every check run and commit status of the head commit is green: none failed,
   none cancelled without a replacement, none pending, and at least one seen
 - Renovate's commit status renovate/stability-days, when there is one, passed
+- the repository calls auto-merge-deps.yml and no dependency-merge-controller that
+  enqueues itself (read last, because it takes one call per workflow file)
 
 An auto-merge request left on the pull request swallows the enqueue (the call
 succeeds and nothing happens), so it is cleared first, as auto-merge-deps.yml
@@ -261,11 +263,12 @@ class Programs:
         self.repositories: dict[tuple[str, str], str | Unreadable | None] = {}
 
     def repository_skip(self, owner: str, repo: str) -> str | None:
-        """Why this repository's pull requests are not this job's business, read once per run.
+        """Why this repository's pull requests are not this job's business, read at most once per run,
+        when the first of them is otherwise ready.
 
         The job acts only where auto-merge-deps.yml is the active path: some workflow of the default
         branch calls it, and none calls dependency-merge-controller, whose prepare phase approves
-        as github-actions too and which enqueues itself. A failed read is an error for each pull
+        as github-actions too and which enqueues itself. A failed read is an error for each ready pull
         request of the repository.
         """
         key = (owner, repo)
@@ -646,15 +649,17 @@ def after_enqueue(answer: Any, owner: str, repo: str, number: int, head: str, gr
 
 def evaluate(programs: Programs, owner: str, repo: str, number: int, dry_run: bool) -> tuple[str, str]:
     """Return (decision, reason). Decisions: enqueue, would enqueue, skip, error."""
-    why_not_here = programs.repository_skip(owner, repo)
-    if why_not_here:
-        return "skip", why_not_here
     pr = read_pull_request(owner, repo, number)
     if not pr:
         return "skip", "the pull request is gone"
     verdict, green, state = judge(programs, owner, repo, number, pr)
     if verdict == "skip":
         return "skip", green
+    # One call per workflow file, so only for a pull request that is otherwise ready; before anything
+    # is cleared or enqueued.
+    why_not_here = programs.repository_skip(owner, repo)
+    if why_not_here:
+        return "skip", why_not_here
     head = pr["headRefOid"]
     if dry_run:
         armed = ", would clear an armed auto-merge request" if state["armed"] else ""
