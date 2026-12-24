@@ -415,7 +415,7 @@ def candidates(org: str) -> list[dict]:
         raise Unreadable(f"the search counted {first} pull requests on its first page and {last} on its "
                          f"last and returned {len(found)}")
     if len(found) < min(first, last):
-        # A pull request that moved between two pages was missed; the next run, 30 minutes later, finds it.
+        # A pull request that moved between two pages was missed; the next run, 15 minutes later, finds it.
         print(f"::warning::The search counted {first} pull requests on its first page and {last} on its "
               f"last and returned {len(found)}; the pull requests it missed wait for the next run.")
     return found

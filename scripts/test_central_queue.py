@@ -1158,9 +1158,9 @@ def workflow(expression):
 
 
 class WorkflowTest(unittest.TestCase):
-    def test_it_runs_every_thirty_minutes_and_on_demand(self):
+    def test_it_runs_every_fifteen_minutes_and_on_demand(self):
         crons = json.loads(workflow(".on.schedule | map(.cron) | to_json"))
-        self.assertEqual(crons, ["7,37 * * * *"])
+        self.assertEqual(crons, ["7,22,37,52 * * * *"])
         self.assertEqual(json.loads(workflow(".on | keys | to_json")), ["schedule", "workflow_dispatch"])
 
     def test_a_manual_run_is_a_dry_run_unless_it_says_otherwise(self):

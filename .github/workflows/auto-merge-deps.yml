@@ -10,7 +10,7 @@ on:
   # labeled and auto_merge_enabled only ever clear: they catch a hold label set
   # after a merge was armed and a merge armed after the label (see the job's if).
   # A caller may list the same types; without them the central-merge-queue job
-  # clears such a pull request on its next run, every 30 minutes.
+  # clears such a pull request on its next run, every 15 minutes.
   pull_request_target: # zizmor: ignore[dangerous-triggers]
     types: [opened, synchronize, reopened, labeled, auto_merge_enabled]
   workflow_call:

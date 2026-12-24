@@ -108,7 +108,7 @@ labels, so the automation takes both away from a held pull request, whoever crea
 - `auto-merge-deps.yml` reads the labels before it approves and again right before it arms or
   merges. A run whose event already carries the label never approves; it clears when
   auto-merge is armed or the event is `labeled`.
-- `scripts/hold_sweep.py` runs first in `central-merge-queue.yml`, every 30 minutes, and clears
+- `scripts/hold_sweep.py` runs first in `central-merge-queue.yml`, every 15 minutes, and clears
   every open pull request of the organisation that carries a hold label. The callers need no
   change for it. A `workflow_dispatch` of that workflow is a dry run unless you set `dry-run`
   to false.
@@ -141,7 +141,7 @@ docker-node-webserver. To hold a pull request there, convert it to a draft.
 
 The label is not an immediate stop everywhere. In a repository whose caller of
 `auto-merge-deps.yml` does not start on the `labeled` event, a pull request that is already
-armed or queued can still merge until the next sweep, about 30 minutes or more when GitHub
+armed or queued can still merge until the next sweep, about 15 minutes or more when GitHub
 delays the schedule. To stop it at once, set the labels and then: if it is in the merge queue,
 remove it from the queue on its page; if auto-merge is armed, run
 `gh pr merge --disable-auto <pull request URL>`.
@@ -166,7 +166,7 @@ for the checks (#639). It still waits, 15 minutes by default, for a Dependabot u
 branch whose rules it cannot read and for a caller in another organisation. The central job is
 therefore what enqueues Renovate updates; when it does not run they stay approved and open.
 `.github/workflows/central-merge-queue.yml` runs
-every 30 minutes (minute 7 and 37) and on `workflow_dispatch` (the `dry-run`
+every 15 minutes (minute 7, 22, 37 and 52) and on `workflow_dispatch` (the `dry-run`
 input defaults to true). It runs `scripts/central_queue.py`, which searches the
 organisation for open Renovate pull requests, keeps those whose base branch has
 a merge queue (`isMergeQueueEnabled`), re-checks the conditions of
