@@ -793,8 +793,16 @@ class DecisionTest(unittest.TestCase):
     # 2026-12-18 (1000 results, open and merged): merged 754, checks_timed_out 159, failed_checks 27,
     # manual 3, merge_conflict 3. The open ones carried checks_timed_out (5) and merge_conflict (1).
 
+    def test_a_removal_for_checks_that_timed_out_waits_only_2_hours(self):
+        code, output, calls = self.removed((ago(1.9), "checks_timed_out"))
+        self.assertEqual(code, 0, output)
+        self.assertIn("(checks_timed_out); it is tried again at most once per 2 hours, next after ", output)
+        self.assertEqual(changes(calls), [], output)
+        code, output, calls = self.removed((ago(2.1), "checks_timed_out"))
+        self.assertEqual((code, changes(calls)), (0, ["enqueue"]), output)
+
     def test_any_other_removal_waits_24_hours_and_is_then_tried_once_more(self):
-        for reason in ("checks_timed_out", "failed_checks", "merge_conflict", "merged", "a_reason_nobody_recorded", None):
+        for reason in ("failed_checks", "merge_conflict", "merged", "a_reason_nobody_recorded", None):
             with self.subTest(f"{reason} 23 hours ago"):
                 code, output, calls = self.removed((ago(23), reason))
                 self.assertEqual(code, 0, output)
@@ -810,6 +818,10 @@ class DecisionTest(unittest.TestCase):
         for name, events, outcome in (
                 ("a fresh timeout after an old one", [(ago(40), "checks_timed_out"), (ago(1), "checks_timed_out")], []),
                 ("a fresh failure after an old person", [(ago(90), "manual"), (ago(1), "failed_checks")], []),
+                ("a failure after a timeout", [(ago(5), "checks_timed_out"), (ago(3), "failed_checks")], []),
+                ("a timeout after a failure", [(ago(5), "failed_checks"), (ago(3), "checks_timed_out")], ["enqueue"]),
+                ("a timeout after a person", [(ago(5), "manual"), (ago(1), "checks_timed_out")], []),
+                ("a person after a timeout", [(ago(90), "checks_timed_out"), (ago(80), "manual")], []),
                 ("the latest listed first", [(ago(1), "failed_checks"), (ago(40), "failed_checks")], []),
                 ("two old removals", [(ago(90), "failed_checks"), (ago(40), "merge_conflict")], ["enqueue"]),
                 ("a person long ago, then a failure a day ago", [(ago(90), "manual"), (ago(25), "failed_checks")], ["enqueue"])):
@@ -889,14 +901,14 @@ class DecisionTest(unittest.TestCase):
         # createdAt is parsed with its offset: written as text, "-12:00" makes a later instant look
         # earlier than a UTC one, and a text comparison would pick the wrong latest removal.
         # Latest is the one 20 hours ago (skip); the text comparison would take the one 25 hours ago.
-        code, output, calls = self.removed((ago(25), "checks_timed_out"), (ago(20, "-12:00"), "checks_timed_out"))
+        code, output, calls = self.removed((ago(25), "failed_checks"), (ago(20, "-12:00"), "failed_checks"))
         self.assertEqual(code, 0, output)
         self.assertEqual(changes(calls), [], output)
         # A lone removal 20 hours ago in -12:00 is read as an instant 20 hours ago, not 32.
-        code, output, calls = self.removed((ago(20, "-12:00"), "checks_timed_out"))
+        code, output, calls = self.removed((ago(20, "-12:00"), "failed_checks"))
         self.assertEqual(changes(calls), [], output)
         # And one 26 hours ago in +14:00 is old enough, though its text reads as 12 hours ago.
-        code, output, calls = self.removed((ago(26, "+14:00"), "checks_timed_out"))
+        code, output, calls = self.removed((ago(26, "+14:00"), "failed_checks"))
         self.assertEqual(changes(calls), ["enqueue"], output)
 
     def test_a_removal_without_a_date_holds_the_pull_request(self):

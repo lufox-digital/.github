@@ -461,6 +461,9 @@ def stability_state(pages: Any) -> str | None:
 # organisation on 2026-12-18: merged 754, checks_timed_out 159, failed_checks 27, manual 3,
 # merge_conflict 3): a createdAt and a reason, not the pull request's head.
 RETRY_AFTER = datetime.timedelta(hours=24)
+# A merge group whose checks did not finish in time says nothing about the update: with 20 jobs
+# for the whole organisation the checks may not even have got a runner.
+RETRY_AFTER_TIMEOUT = datetime.timedelta(hours=2)
 
 
 def utc(stamp: str) -> datetime.datetime:
@@ -476,8 +479,8 @@ def removed_from_queue(pr: dict, now: datetime.datetime | None = None) -> str | 
     this job does not enqueue it, a person enqueues it by hand or closes it, and the event carries
     no head, so a newer head that Renovate pushes is left to a person too. A later removal with
     another reason (the queue's own, after a person requeued it) ends that hold and counts as
-    any other removal: it holds until 24 hours after it and then the pull request is tried again;
-    a new head pushed after it waits up to 24 hours.
+    any other removal: it holds until 24 hours after it, or 2 hours for checks_timed_out, and then
+    the pull request is tried again; a new head pushed after it waits as long.
     """
     events = pr["timelineItems"]
     if not events["filteredCount"]:
@@ -488,11 +491,12 @@ def removed_from_queue(pr: dict, now: datetime.datetime | None = None) -> str | 
     removed, latest = max(dated, key=lambda pair: pair[0])
     if latest.get("reason") == "manual":
         return "removed from the queue by a person; enqueue it by hand or close it"
-    retry = removed + RETRY_AFTER
+    hold = RETRY_AFTER_TIMEOUT if latest.get("reason") == "checks_timed_out" else RETRY_AFTER
+    retry = removed + hold
     if (now or datetime.datetime.now(datetime.timezone.utc)) < retry:
         return (f"the merge queue removed it on {removed.strftime('%Y-%m-%dT%H:%M:%SZ')} "
                 f"({latest.get('reason') or 'no reason'}); "
-                f"it is tried again at most once per 24 hours, next after {retry.strftime('%Y-%m-%dT%H:%M:%SZ')}")
+                f"it is tried again at most once per {hold // datetime.timedelta(hours=1)} hours, next after {retry.strftime('%Y-%m-%dT%H:%M:%SZ')}")
     return None
 
 

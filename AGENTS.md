@@ -181,8 +181,9 @@ repositories; the mint step asks for exactly these five. A refused mint fails
 the run, because without the token nothing is read or enqueued. Pull requests with a review
 that asks for changes are skipped. So is one the merge queue removed: for any reason but a person's it waits
 until 24 hours after the latest removal and is then tried once more, so a real failing
-merge_group check costs one merge-group run per day, and a new head that Renovate
-pushes after such a removal waits up to 24 hours. After a removal by a person
+merge_group check costs one merge-group run per day. After `checks_timed_out` it waits only
+2 hours, because a merge group that did not finish in time says nothing about the update. A new
+head that Renovate pushes after a removal waits as long. After a removal by a person
 (`manual`) the job does not enqueue it, a newer head included: a person enqueues
 it by hand or closes it. The latest removal decides, so a later removal with another
 reason (the queue's own, after a person requeued it) ends that hold and counts as any other removal. The job acts only where auto-merge-deps.yml is the active path. At most once per run and repository it
