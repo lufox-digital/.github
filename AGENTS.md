@@ -163,8 +163,10 @@ remove the label (and `stop-updating`, if set) last. When nothing merges it afte
 On a merge-queue branch `auto-merge-deps.yml` approves a Renovate update, clears an armed
 auto-merge request (GitHub would enqueue on the required checks alone) and ends without waiting
 for the checks (#639). It still waits, 15 minutes by default, for a Dependabot update, for a
-branch whose rules it cannot read and for a caller in another organisation. The central job is
-therefore what enqueues Renovate updates; when it does not run they stay approved and open.
+branch whose rules it cannot read, for a pull request whose head it cannot read after approving
+it, and for a caller in another organisation. The central job is therefore what enqueues the Renovate updates this job does not
+wait for; when it does not run those stay approved and open, unless Renovate itself arms
+auto-merge again or enqueues them on a later run of its own.
 `.github/workflows/central-merge-queue.yml` runs
 every 15 minutes (minute 7, 22, 37 and 52) and on `workflow_dispatch` (the `dry-run`
 input defaults to true). It runs `scripts/central_queue.py`, which searches the
@@ -268,7 +270,8 @@ check is waiting for capacity, not failing: wait for it.
 Jobs whose result the `merge_group` run already gave for the same commit skip
 the push of the merge queue with
 `!(github.event_name == 'push' && github.actor == 'github-merge-queue[bot]')`:
-`node-test.yml` and six jobs of `go-check.yml`, listed in its header. Without
+`node-test.yml` and six jobs of `go-check.yml`, listed in its header
+(`license-check` still runs there with `enable-tool-build-cache`). Without
 the `merge_group:` trigger such a caller on a merge-queue branch gets no run of
 these jobs for its default branch. Do not add the condition to a job that
 uploads code scanning results or writes a cache of the default branch, or to a
