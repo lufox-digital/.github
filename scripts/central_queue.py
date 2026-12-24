@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Enqueue approved, green Renovate pull requests of an organisation.
 
-#639: a pull request on a merge-queue branch whose checks take hours is
-approved by auto-merge-deps.yml, which gives up waiting after 15 minutes and
-leaves it "approved, not merged". This script runs on a schedule, lists the open
-Renovate pull requests of the organisation whose base branch has a merge queue,
-re-checks every condition auto-merge-deps.yml checks and enqueues the ones that
-pass. It prints one line per pull request with the decision.
+auto-merge-deps.yml approves a Renovate pull request on a merge-queue branch and
+does not wait for its checks (#639). This script is what enqueues it: it runs on
+a schedule, lists the open Renovate pull requests of the organisation whose base
+branch has a merge queue, checks every condition auto-merge-deps.yml checks
+before a merge and enqueues the ones that pass. It prints one line per pull
+request with the decision.
 
 The conditions come from auto-merge-deps.yml, not from a copy: the check query
 and the program that reduces it (CHECKS_QUERY, CHECKS_SELECT) and the program

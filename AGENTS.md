@@ -160,9 +160,12 @@ remove the label (and `stop-updating`, if set) last. When nothing merges it afte
 
 ## Central merge queue
 
-`auto-merge-deps.yml` approves a Renovate update and waits at most 15 minutes
-for its checks, so on a merge-queue branch with a slow CI the run ends
-"approved, not merged" (#639). `.github/workflows/central-merge-queue.yml` runs
+On a merge-queue branch `auto-merge-deps.yml` approves a Renovate update, clears an armed
+auto-merge request (GitHub would enqueue on the required checks alone) and ends without waiting
+for the checks (#639). It still waits, 15 minutes by default, for a Dependabot update, for a
+branch whose rules it cannot read and for a caller in another organisation. The central job is
+therefore what enqueues Renovate updates; when it does not run they stay approved and open.
+`.github/workflows/central-merge-queue.yml` runs
 every 30 minutes (minute 7 and 37) and on `workflow_dispatch` (the `dry-run`
 input defaults to true). It runs `scripts/central_queue.py`, which searches the
 organisation for open Renovate pull requests, keeps those whose base branch has

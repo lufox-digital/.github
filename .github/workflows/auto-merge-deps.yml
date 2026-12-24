@@ -38,7 +38,9 @@ on:
           How long to wait for the other checks when the repository has
           auto-merge DISABLED and this workflow therefore has to gate the
           merge itself (see the note on the merge step). Ignored on repos
-          with auto-merge enabled, where GitHub does the waiting. Capped by
+          with auto-merge enabled, where GitHub does the waiting, and for a
+          Renovate pull request of lufox-digital on a merge-queue branch,
+          which central-merge-queue.yml enqueues. Capped by
           the job's own 30-minute timeout, so values above 25 have no
           effect. Timing out is not a failure: the PR stays approved and
           open for a human.
@@ -352,6 +354,7 @@ jobs:
           GH_TOKEN: ${{ steps.app-token.outputs.token || secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           BASE_REF: ${{ github.event.pull_request.base.ref }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
           STRATEGY_OVERRIDE: ${{ inputs.merge-strategy }}
           CHECKS_TIMEOUT_MINUTES: ${{ inputs.checks-timeout-minutes || 15 }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
@@ -535,14 +538,16 @@ jobs:
           # required-status-checks rule). So establish that a real gate exists
           # before trusting GitHub to enforce one.
           # A merge queue disqualifies the native path entirely, whatever else
-          # the branch requires. `gh pr merge --auto` on a queued branch arms a
-          # request that never becomes a queue entry: the command succeeds, the
-          # job exits 0, and the PR sits mergeable and unmerged. Measured in
-          # netresearch/t3x-nr-llm on #926, #933 and #934 — stalled ~7 h, ~25 h
-          # and ~19 h, each with mergeStateStatus CLEAN, review APPROVED,
-          # isInMergeQueue false and mergeQueueEntry null, while this workflow's
-          # own runs reported success. Recovery was always the same: drop the
-          # request, then enqueue without --auto.
+          # the branch requires. A request that this job armed there with
+          # `gh pr merge --auto` as github-actions never became a queue entry:
+          # the command succeeds, the job exits 0, and the PR sits mergeable
+          # and unmerged. A request that Renovate armed does become one, but as
+          # soon as the REQUIRED checks pass, whatever the others say. The
+          # first was measured in netresearch/t3x-nr-llm on #926, #933 and
+          # #934 — stalled ~7 h, ~25 h and ~19 h, each with mergeStateStatus
+          # CLEAN, review APPROVED, isInMergeQueue false and mergeQueueEntry
+          # null, while this workflow's own runs reported success. Recovery was
+          # always the same: drop the request, then enqueue without --auto.
           #
           # That branch carries `merge_queue` AND `required_status_checks` in
           # one ruleset, which is why the check below used to pass and the
@@ -561,7 +566,7 @@ jobs:
             MERGE_QUEUE_KNOWN=true
             if printf '%s' "$QRULES" | jq -e 'any(.[]?; .type == "merge_queue")' >/dev/null 2>&1; then
               MERGE_QUEUE=true
-              echo "Base branch '$BASE_REF' has a merge queue - enqueueing directly instead of arming native auto-merge."
+              echo "Base branch '$BASE_REF' has a merge queue - not arming native auto-merge."
             fi
           else
             echo "::notice::Could not read branch rules for '$BASE_REF' - cannot rule out a merge queue, gating here instead."
@@ -654,7 +659,7 @@ jobs:
           # this workflow. They no longer have to.
           if [ "$NATIVE_GATE" != "true" ]; then
             if [ "$MERGE_QUEUE" = "true" ]; then
-              echo "Merge queue on '$BASE_REF' - gating on the checks here, then enqueueing."
+              echo "Merge queue on '$BASE_REF' - every check has to pass before the pull request is enqueued."
             else
               echo "No required status checks on '$BASE_REF' (allow_auto_merge=$ALLOW_AUTO_MERGE) - gating on the checks here."
             fi
@@ -665,7 +670,8 @@ jobs:
             # clears one before re-arming; this path has to clear one too,
             # because on a merge-queue repo the stale request is exactly what a
             # previous run of this workflow armed. Without this, the fix does
-            # nothing for the PRs that are already stuck.
+            # nothing for the PRs that are already stuck. A request that
+            # Renovate armed would enqueue the PR on its required checks alone.
             # Only with the head known: the request of a newer run must stay.
             read_head
             if [ "$HEAD_STATE" = moved ]; then
@@ -688,6 +694,18 @@ jobs:
                 exit 0
               fi
             fi
+          fi
+
+          # central-merge-queue.yml of lufox-digital/.github enqueues this pull
+          # request once every check is green, so no runner waits for them here.
+          # It looks only for Renovate's pull requests of that organisation and
+          # needs this job to succeed; every other pull request is waited for.
+          # So is one whose head could not be read: the block above left its
+          # auto-merge request alone.
+          if [ "$MERGE_QUEUE" = "true" ] && [ "$PR_AUTHOR" = "renovate[bot]" ] &&
+             [ "${REPO%%/*}" = "lufox-digital" ] && [ "$HEAD_STATE" = same ]; then
+            echo "::notice::Approved. central-merge-queue.yml of lufox-digital/.github enqueues it once every check is green."
+            exit 0
           fi
 
           DEADLINE=$(( $(date +%s) + ${CHECKS_TIMEOUT_MINUTES:-15} * 60 ))
