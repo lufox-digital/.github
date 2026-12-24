@@ -108,7 +108,9 @@ case "$*" in
     answer=$(head -n 1 "$d/head.reads"); sed -i 1d "$d/head.reads"
     [ "$answer" != fail ] || { echo "HTTP 502" >&2; exit 1; }
     echo "${answer:-$(cat "$d/head")}" ;;
-  "pr view "*autoMergeRequest*) [ -e "$d/armed" ] && echo true || echo false ;;
+  "pr view "*autoMergeRequest*)
+    [ ! -e "$d/armed.fail" ] || exit 1
+    [ -e "$d/armed" ] && echo true || echo false ;;
   "pr merge --disable-auto "*)
     echo "$* after poll $(cat "$d/graphql.count" 2>/dev/null || echo 0)" >> "$d/merges"
     [ ! -e "$d/disable.fail" ] || exit 1
@@ -225,7 +227,7 @@ def gate(polls, rules=None, readback=None, fail=(), labels=(), repo=None, head=H
     `rules` is the base branch's rule list, `readback` the pull request as
     the GraphQL read-back returns it after the merge call (default: merged).
     `fail` names stubbed calls that fail: "readback", "disable", "labels", "head",
-    "dequeue", "queue", "rules". `late` are hold labels set after the last read and before
+    "dequeue", "queue", "rules", "armed" (reading the auto-merge request). `late` are hold labels set after the last read and before
     the merge call; the first `late_fails` reads after that call fail, and the
     first `queue_lag` reads of the queue do not show the entry yet.
     `labels` are the labels right before the merge, `repo` the repository settings.
@@ -620,7 +622,8 @@ class GateTest(unittest.TestCase):
                 ("another organisation", {**renovate, "owner": "example"}),
                 ("no merge queue", {**renovate, "rules": [{"type": "required_status_checks"}]}),
                 ("unreadable rules", {**renovate, "fail": ("rules",)}),
-                ("unreadable head", {**renovate, "fail": ("head",)})):
+                ("unreadable head", {**renovate, "fail": ("head",)}),
+                ("unreadable auto-merge request", {**renovate, "fail": ("armed",)})):
             with self.subTest(name):
                 code, output, merges, polls = gate([load("t3x-nr-llm-1197"), load("t3x-nr-vault-478")], **settings)
                 self.assertEqual((code, merges, polls), (0, [merge_call(2)], 2), output)

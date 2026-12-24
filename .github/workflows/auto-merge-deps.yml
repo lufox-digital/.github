@@ -700,10 +700,12 @@ jobs:
           # request once every check is green, so no runner waits for them here.
           # It looks only for Renovate's pull requests of that organisation and
           # needs this job to succeed; every other pull request is waited for.
-          # So is one whose head could not be read: the block above left its
-          # auto-merge request alone.
+          # So is one whose head could not be read, because the block above left
+          # its auto-merge request alone, and one that is not known to have no
+          # such request left.
           if [ "$MERGE_QUEUE" = "true" ] && [ "$PR_AUTHOR" = "renovate[bot]" ] &&
-             [ "${REPO%%/*}" = "lufox-digital" ] && [ "$HEAD_STATE" = same ]; then
+             [ "${REPO%%/*}" = "lufox-digital" ] && [ "$HEAD_STATE" = same ] &&
+             [ "$(gh pr view "$PR_URL" --json autoMergeRequest --jq '.autoMergeRequest != null' 2>/dev/null)" = false ]; then
             echo "::notice::Approved. central-merge-queue.yml of lufox-digital/.github enqueues it once every check is green."
             exit 0
           fi

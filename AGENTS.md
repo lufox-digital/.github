@@ -163,8 +163,8 @@ remove the label (and `stop-updating`, if set) last. When nothing merges it afte
 On a merge-queue branch `auto-merge-deps.yml` approves a Renovate update, clears an armed
 auto-merge request (GitHub would enqueue on the required checks alone) and ends without waiting
 for the checks (#639). It still waits, 15 minutes by default, for a Dependabot update, for a
-branch whose rules it cannot read, for a pull request whose head it cannot read after approving
-it, and for a caller in another organisation. The central job is therefore what enqueues the Renovate updates this job does not
+branch whose rules it cannot read, for a pull request whose head or auto-merge request it cannot
+read after approving it, and for a caller in another organisation. The central job is therefore what enqueues the Renovate updates this job does not
 wait for; when it does not run those stay approved and open, unless Renovate itself arms
 auto-merge again or enqueues them on a later run of its own.
 `.github/workflows/central-merge-queue.yml` runs
