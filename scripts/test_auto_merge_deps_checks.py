@@ -84,6 +84,13 @@ case "$*" in
   "api repos/"*"/rules/branches/"*)
     [ ! -e "$d/rules.fail" ] || { echo "HTTP 502" >&2; exit 1; }
     cat "$d/rules.json" 2>/dev/null || echo '[]' ;;
+  "api repos/"*"/commits/$HEAD_SHA/status"*)
+    # The statuses of the commit, through the shipped --jq program.
+    [ ! -e "$d/age.fail" ] || { echo "HTTP 502" >&2; exit 1; }
+    prog=""; prev=""
+    for a in "$@"; do [ "$prev" = "--jq" ] && prog="$a"; prev="$a"; done
+    if [ -s "$d/age.lag" ]; then sed -i 1d "$d/age.lag"; jq -nr '{statuses: []} | '"$prog"; exit 0; fi
+    jq -r "$prog" "$d/statuses.json" ;;
   "api repos/"*"/protection")
     # Needs admin rights, which no workflow token has.
     echo "Resource not accessible by integration (HTTP 403)" >&2; exit 1 ;;
@@ -227,13 +234,13 @@ def merge_call(poll, flags="--merge"):
 
 def gate(polls, rules=None, readback=None, fail=(), labels=(), repo=None, head=HEAD, armed=False,
          head_after=None, head_reads=(), late=(), late_fails=0, queue_lag=0, author="dependabot[bot]",
-         owner="lufox-digital", branch=None):
+         owner="lufox-digital", branch=None, age=None, age_lag=0):
     """Run the step script; return (exit code, output, merge calls, polls made).
 
     `rules` is the base branch's rule list, `readback` the pull request as
     the GraphQL read-back returns it after the merge call (default: merged).
     `fail` names stubbed calls that fail: "readback", "disable", "labels", "head",
-    "dequeue", "queue", "rules", "branch", "armed" (reading the auto-merge request). `late` are hold labels set after the last read and before
+    "dequeue", "queue", "rules", "branch", "age", "armed" (reading the auto-merge request). `late` are hold labels set after the last read and before
     the merge call; the first `late_fails` reads after that call fail, and the
     first `queue_lag` reads of the queue do not show the entry yet.
     `labels` are the labels right before the merge, `repo` the repository settings.
@@ -243,6 +250,8 @@ def gate(polls, rules=None, readback=None, fail=(), labels=(), repo=None, head=H
     the head, "" for a failed one. Polls without a commit describe HEAD. `author`
     opened the pull request, in a repository of `owner`. `branch` is the answer
     for the base branch itself, which lists the checks classic protection requires.
+    `age` is the state of renovate/stability-days, None for a commit without it;
+    the first `age_lag` reads do not show it yet.
     """
     script = yq(STEP + " | .run")
     env_block = json.loads(yq(STEP + " | .env | to_json"))
@@ -264,6 +273,11 @@ def gate(polls, rules=None, readback=None, fail=(), labels=(), repo=None, head=H
             (stubs / "rules.json").write_text(json.dumps(rules))
         (stubs / "readback.json").write_text(json.dumps(readback or MERGED))
         (stubs / "labels.json").write_text(json.dumps({"labels": [{"name": n} for n in labels]}))
+        statuses = [{"context": "CodeRabbit", "state": "pending"}]
+        if age:
+            statuses.append({"context": "renovate/stability-days", "state": age})
+        (stubs / "age.lag").write_text("lag\n" * age_lag)
+        (stubs / "statuses.json").write_text(json.dumps({"state": "pending", "statuses": statuses}))
         if branch is not None:
             (stubs / "branch.json").write_text(json.dumps(branch))
         if repo is not None:
@@ -650,6 +664,41 @@ class GateTest(unittest.TestCase):
                                            branch=self.CLASSIC)
         self.assertEqual((code, merges, polls), (0, [merge_call(0, "--auto --merge")], 0), output)
         self.assertIn("has required status checks - letting GitHub hold the merge", output)
+
+    def test_a_release_age_that_passed_or_does_not_apply_is_left_to_github(self):
+        for age in ("success", None):
+            with self.subTest(age=age):
+                code, output, merges, polls = gate([load("t3x-nr-llm-1197")], age=age, **self.NATIVE)
+                self.assertEqual((code, merges, polls), (0, [merge_call(0, "--auto --merge")], 0), output)
+
+    def test_a_release_age_not_known_to_have_passed_is_waited_for(self):
+        # lufox-digital/maint#111 merged three seconds after it was opened,
+        # with this status pending: GitHub waits for required checks only.
+        # t3x-nr-llm-1197 is all green but for the same pending status.
+        waiting, green = load("t3x-nr-llm-1197"), load("t3x-nr-vault-478")
+        for name, settings in (("pending", {"age": "pending"}), ("failure", {"age": "failure"}),
+                               ("unreadable", {"fail": ("age",)})):
+            for branch in (None, self.CLASSIC):
+                native = self.NATIVE if branch is None else {"repo": self.NATIVE["repo"], "branch": branch}
+                with self.subTest(name, classic=branch is not None):
+                    code, output, merges, polls = gate([waiting, green], **native, **settings)
+                    self.assertEqual((code, merges, polls), (0, [merge_call(2)], 2), output)
+                    self.assertIn("::notice::renovate/stability-days is", output)
+                    self.assertNotIn("No required status checks", output)
+                    code, output, merges, polls = gate([waiting], **native, **settings)
+                    self.assertEqual((code, merges), (0, []), output)
+                    self.assertIn("approved, not merged", output)
+
+    def test_a_release_age_that_renovate_reports_late_is_seen(self):
+        code, output, merges, polls = gate([load("t3x-nr-llm-1197")], age="pending", age_lag=1,
+                                           author="renovate[bot]", **self.NATIVE)
+        self.assertEqual((code, merges), (0, []), output)
+        code, output, merges, polls = gate([load("t3x-nr-llm-1197")], author="renovate[bot]", **self.NATIVE)
+        self.assertEqual((code, merges, polls), (0, [merge_call(0, "--auto --merge")], 0), output)
+
+    def test_a_request_renovate_armed_is_cleared_while_the_release_age_is_pending(self):
+        code, output, merges, polls = gate([load("t3x-nr-llm-1197")], armed=True, age="pending", **self.NATIVE)
+        self.assertEqual((code, merges), (0, [self.DISABLE]), output)
 
     def test_without_a_provable_classic_check_the_job_waits_itself(self):
         # Pending first, green second: only the second list may merge.
