@@ -511,7 +511,7 @@ jobs:
         run: |
           set -euo pipefail
           VERSION="${TAG#v}"
-          if ! printf '%s' "$VERSION" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)*$'; then
+          if ! grep -qE '^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)*$' <<<"$VERSION"; then
             echo "::error title=Unparseable tag::Tag '$TAG' does not yield a SemVer version ('$VERSION')."
             exit 1
           fi
@@ -565,11 +565,11 @@ jobs:
 
           # Both values come from repository content and are used to build a
           # registry URL and a CLI argument, so they are constrained before use.
-          if ! printf '%s' "$PKG_NAME" | grep -qE '^(@[a-z0-9][a-z0-9._~-]*/)?[a-z0-9][a-z0-9._~-]*$'; then
+          if ! grep -qE '^(@[a-z0-9][a-z0-9._~-]*/)?[a-z0-9][a-z0-9._~-]*$' <<<"$PKG_NAME"; then
             echo "::error title=Invalid package name::package.json name '$PKG_NAME' is not a publishable npm name."
             exit 1
           fi
-          if ! printf '%s' "$PKG_VERSION" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)*$'; then
+          if ! grep -qE '^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)*$' <<<"$PKG_VERSION"; then
             echo "::error title=Invalid package version::package.json version '$PKG_VERSION' is not a SemVer version."
             exit 1
           fi
@@ -796,7 +796,7 @@ jobs:
           if OUT="$(npm view "${PKG_NAME}@${PKG_VERSION}" version --registry=https://npm.pkg.github.com 2>&1)"; then
             echo "Version $PKG_VERSION of $PKG_NAME is already on GitHub Packages — the publish step is skipped."
             echo "published=true" >> "$GITHUB_OUTPUT"
-          elif printf '%s' "$OUT" | grep -q 'E404'; then
+          elif grep -q 'E404' <<<"$OUT"; then
             echo "Version $PKG_VERSION of $PKG_NAME is not on GitHub Packages yet."
             echo "published=false" >> "$GITHUB_OUTPUT"
           else
@@ -877,7 +877,7 @@ jobs:
               # substring test would read "rc" out of v1.0.0-darcy, and a
               # tag without a version core is never marked. `prerelease` was
               # already validated in the publish job's "Validate inputs" step.
-              if printf '%s' "$TAG" | grep -qE '^v?[0-9]+\.[0-9]+\.[0-9]+-'; then
+              if grep -qE '^v?[0-9]+\.[0-9]+\.[0-9]+-' <<<"$TAG"; then
                 MARK=--prerelease
               else
                 MARK=

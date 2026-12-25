@@ -311,7 +311,7 @@ jobs:
               # digit: a bare substring test would read "rc" out of
               # v1.0.0-darcy and "dev" out of v1.0.0-developer and mark a
               # final release as a prerelease.
-              if printf '%s' "$TAG" | grep -qiE '([.-](alpha|beta|rc|dev|pre)([.-]?[0-9]+)?($|[.+-]))|([0-9](a|b|c|rc)[0-9]+($|[.+-]))'; then
+              if grep -qiE '([.-](alpha|beta|rc|dev|pre)([.-]?[0-9]+)?($|[.+-]))|([0-9](a|b|c|rc)[0-9]+($|[.+-]))' <<<"$TAG"; then
                 MARK=--prerelease
               else
                 MARK=

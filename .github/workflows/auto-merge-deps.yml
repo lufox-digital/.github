@@ -618,8 +618,8 @@ jobs:
             if [ "$HEAD_STATE" = moved ]; then
               exit 0
             fi
-            if [ "$HEAD_STATE" = same ] && gh pr view "$PR_URL" --json autoMergeRequest \
-                 --jq '.autoMergeRequest != null' 2>/dev/null | grep -q true; then
+            if [ "$HEAD_STATE" = same ] && [ "$(gh pr view "$PR_URL" --json autoMergeRequest \
+                 --jq '.autoMergeRequest != null' 2>/dev/null)" = true ]; then
               echo "::notice::Clearing a pre-existing auto-merge request before re-arming."
               gh pr merge --disable-auto "$PR_URL" || true
             fi
@@ -677,8 +677,8 @@ jobs:
             if [ "$HEAD_STATE" = moved ]; then
               exit 0
             fi
-            if [ "$HEAD_STATE" = same ] && gh pr view "$PR_URL" --json autoMergeRequest \
-                 --jq '.autoMergeRequest != null' 2>/dev/null | grep -q true; then
+            if [ "$HEAD_STATE" = same ] && [ "$(gh pr view "$PR_URL" --json autoMergeRequest \
+                 --jq '.autoMergeRequest != null' 2>/dev/null)" = true ]; then
               echo "::notice::Clearing a pre-existing auto-merge request before merging directly."
               gh pr merge --disable-auto "$PR_URL" || true
 
@@ -688,8 +688,8 @@ jobs:
               # end. Report and stop rather than merge into that state: the PR
               # stays approved and open, which is what the two notices further
               # down already treat as an acceptable outcome.
-              if gh pr view "$PR_URL" --json autoMergeRequest \
-                   --jq '.autoMergeRequest != null' 2>/dev/null | grep -q true; then
+              if [ "$(gh pr view "$PR_URL" --json autoMergeRequest \
+                   --jq '.autoMergeRequest != null' 2>/dev/null)" = true ]; then
                 echo "::notice::Auto-merge request could not be cleared - approved, not merged."
                 exit 0
               fi

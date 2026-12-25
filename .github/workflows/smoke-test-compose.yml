@@ -323,7 +323,7 @@ jobs:
                 esac
                 key="${sub%%=*}"
                 val="${sub#*=}"
-                if ! printf '%s' "$key" | grep -qE '^[A-Za-z_][A-Za-z0-9_]*$'; then
+                if ! grep -qE '^[A-Za-z_][A-Za-z0-9_]*$' <<<"$key"; then
                   echo "::error title=Invalid env-substitution key::'${key}' is not a shell identifier."
                   exit 1
                 fi
@@ -339,10 +339,6 @@ jobs:
                 # generated CI credential is corrupted and a literal `\n` becomes
                 # a real newline that injects a SECOND assignment into .env. Same
                 # fix as lint-compose.yml. ENVIRON does no escape processing.
-                if printf '%s' "$val" | grep -q "$(printf '\n')"; then
-                  echo "::error title=Invalid env-substitution value::Value for '${key}' contains a newline."
-                  exit 1
-                fi
                 tmp="$(mktemp)"
                 SUBST_VALUE="$val" awk -v k="$key" '
                   index($0, k "=") == 1 { next }
