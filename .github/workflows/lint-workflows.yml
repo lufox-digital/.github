@@ -23,6 +23,21 @@ on:
         description: "Per-job timeout in minutes."
         type: number
         default: 5
+      filter-mode:
+        description: >-
+          Which findings a pull request reports: "file" (files the pull request
+          changes), "added", "diff_context" or "nofilter" (all files). A push
+          always reports all files.
+        type: string
+        default: "file"
+      fail-level:
+        description: >-
+          Lowest severity that fails the job: "error", "warning", "info" or
+          "any". ShellCheck findings keep their own severity, so with "error" a
+          ShellCheck warning is reported but the job passes. On a push, more
+          than ten findings of any severity fail the job regardless.
+        type: string
+        default: "error"
 
 # CALLER REQUIREMENTS
 # ===================
@@ -65,4 +80,5 @@ jobs:
       - name: actionlint
         uses: reviewdog/action-actionlint@d45c560fb3782db3d1dfa463ee1922f9ece3efa5 # v1.85.3
         with:
-          fail_level: error
+          filter_mode: ${{ inputs.filter-mode }}
+          fail_level: ${{ inputs.fail-level }}

@@ -17,6 +17,11 @@ jobs:
     name: Lint Workflows
     if: github.event_name != 'merge_group'
     uses: ./.github/workflows/lint-workflows.yml
+    with:
+      # A new actionlint or ShellCheck release reports files the pull request does
+      # not touch. Report them there, or they first show on main.
+      filter-mode: nofilter
+      fail-level: any
 
   dependency-controller:
     name: Dependency controller policy fixtures
