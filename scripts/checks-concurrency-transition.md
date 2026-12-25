@@ -118,3 +118,14 @@ rebuild them from F with `netresearch` put back and must reproduce `HASH_A`
 to `HASH_E`. `CHECKS_CONCURRENCY_VARIANTS` is unchanged. F's fingerprint is
 `HASH_F`. F gets no transition: a consumer on A, B, C, D or E is drift until
 synced.
+
+## Seventh document: one run per commit, one job for the PHP checks
+
+Document F also ran on `ready_for_review`, because the auto-approval of
+`pr-quality` skips drafts. Lifting a draft therefore repeated every scan for a
+commit that had been scanned. Document G drops that type and the `pr-quality`
+job, which is now in the template's own `pr-quality.yml`. It also replaces the
+`fuzz` and `license-check` jobs and the Composer audit of `security` with
+`php-checks`, which runs the three in one job. G's fingerprint is `HASH_G`; F is
+rebuilt in the tests from G and must reproduce `HASH_F`. G gets no transition: a
+consumer on any earlier document is drift until synced.
