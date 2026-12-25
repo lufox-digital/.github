@@ -34,8 +34,9 @@ on:
         description: >-
           Lowest severity that fails the job: "error", "warning", "info" or
           "any". ShellCheck findings keep their own severity, so with "error" a
-          ShellCheck warning is reported but the job passes. On a push, more
-          than ten findings of any severity fail the job regardless.
+          ShellCheck warning is reported but the job passes. Ten or more
+          reported findings of any severity fail the job regardless, because
+          reviewdog then writes them as log annotations, which GitHub limits.
         type: string
         default: "error"
 
