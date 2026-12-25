@@ -21,6 +21,7 @@ from drift_compare import WorkflowLoader
 
 ROOT = Path(__file__).resolve().parents[1]
 TEMPLATE = ROOT / "templates/typo3-extension/.github/workflows/checks.yml"
+PR_QUALITY = TEMPLATE.with_name("pr-quality.yml")
 SUPERSEDE_IF = ("github.event_name == 'pull_request'"
                 " && github.event.pull_request.head.repo.full_name == github.repository")
 HEAD = "a" * 40
@@ -102,12 +103,27 @@ class ConcurrencyTest(unittest.TestCase):
         self.assertEqual(job["if"], SUPERSEDE_IF)
         self.assertEqual(job["permissions"], {"actions": "write", "pull-requests": "read"})
 
-    def test_pull_request_types_that_reuse_the_head_sha_are_still_triggers(self):
-        # The narrowed cancellation matters only because these run at all.
-        types = load_template()["on"]["pull_request"]["types"]
-        self.assertIn("ready_for_review", types)
-        self.assertIn("reopened", types)
-        self.assertIn("synchronize", types)
+    def test_lifting_a_draft_starts_no_scan(self):
+        # No filter at all: opened, synchronize and reopened are the defaults.
+        triggers = load_template()["on"]
+        self.assertIn("pull_request", triggers)
+        self.assertIsNone(triggers["pull_request"])
+
+    def test_lifting_a_draft_starts_the_auto_approval(self):
+        workflow = yaml.load(PR_QUALITY.read_text(), Loader=WorkflowLoader)
+        self.assertEqual(set(workflow["on"]), {"pull_request"})
+        self.assertEqual(set(workflow["on"]["pull_request"]["types"]),
+                         {"opened", "synchronize", "reopened", "ready_for_review"})
+        self.assertEqual(set(workflow["jobs"]), {"pr-quality"})
+        self.assertNotIn("if", workflow["jobs"]["pr-quality"])
+        self.assertNotIn("pr-quality", load_template()["jobs"])
+
+    def test_the_composer_audit_runs_exactly_once(self):
+        # security.yml runs it unless told otherwise, php-checks.yml always.
+        jobs = load_template()["jobs"]
+        self.assertIs(jobs["security"]["with"]["skip-composer-audit"], True)
+        self.assertTrue(jobs["php-checks"]["uses"].endswith("/php-checks.yml@main"))
+        self.assertNotIn("if", jobs["php-checks"])
 
 
 class SupersedeStepTest(unittest.TestCase):
@@ -233,7 +249,7 @@ class GateVerdictTest(unittest.TestCase):
 
     def test_skipped_passes(self):
         results = dict.fromkeys(self.needs, "success")
-        results.update({"scorecard": "skipped", "pr-quality": "skipped"})
+        results.update({"scorecard": "skipped", "dependency-review": "skipped"})
         self.assert_verdict(results, 0)
 
     def test_one_failure_fails(self):
@@ -258,7 +274,7 @@ class GateVerdictTest(unittest.TestCase):
         # cancelled it. The gate is right to fail here; the fix keeps such a
         # run from being cancelled on the head SHA, it does not make this pass.
         results = dict.fromkeys(self.needs, "cancelled")
-        results.update({"scorecard": "skipped", "pr-quality": "skipped"})
+        results.update({"scorecard": "skipped", "dependency-review": "skipped"})
         result = self.assert_verdict(results, 1)
         self.assertIn("security=cancelled", result.stdout)
 

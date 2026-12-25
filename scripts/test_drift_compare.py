@@ -35,10 +35,14 @@ HASH_D = "0fc91287b291000e6b39807d83b918c16e2b96767e9822bceb2505a9e65aab53"
 # every cancel (#594). A fifth reviewed document without a transition. D is E
 # without this block in the `supersede` step.
 HASH_E = "3587f1f7a6fdac70aad2db5ee486379a136e3b9fe7a2c46af76492108d4891ae"
-# The current canonical document: E with its reusable workflow calls moved to the
+# The canonical document after E: E with its reusable workflow calls moved to the
 # renamed organisation lufox-digital. A sixth reviewed document without a
 # transition. E is F with the reviewed organisation name put back.
 HASH_F = "f997293bff8e5f47b8663f4c15d77e6d528e428245e0b1d63e3a859ebac39ed9"
+# The current canonical document: F without the repeated run when a draft is
+# lifted, and with the Composer audit, license check and fuzz tests in one job. A
+# seventh reviewed document without a transition. F is G with split_checks().
+HASH_G = "19fb02c9288e93c63be5c9d718acfde68eba183f76f2f452b2ea716ce10402c6"
 REREAD = """\
   if ! now=$(gh api "repos/$REPO/pulls/$PR_NUMBER" --jq .head.sha); then
     echo "::warning::Could not re-read the pull request head; stopped before run $id."
@@ -84,12 +88,31 @@ def with_reviewed_org(document):
     return reviewed
 
 
+def split_checks(document):
+    """Rebuild document F: one job per PHP check, and pr-quality with its trigger."""
+    reviewed = copy.deepcopy(document)
+    reviewed["on"]["pull_request"] = {"types": ["opened", "synchronize", "reopened", "ready_for_review"]}
+    jobs = reviewed["jobs"]
+    assert jobs["security"].pop("with") == {"skip-composer-audit": True}
+    combined = jobs.pop("php-checks")
+    for name in ("fuzz", "license-check"):
+        jobs[name] = combined | {"uses": combined["uses"].replace("/php-checks.yml@", f"/{name}.yml@")}
+    jobs["pr-quality"] = {"if": "github.event_name == 'pull_request'",
+                          "uses": CURRENT_ORG + ".github/.github/workflows/pr-quality.yml@main",
+                          "permissions": {"contents": "read", "pull-requests": "write"}}
+    needs = jobs["gate"]["needs"]
+    needs[needs.index("php-checks"):needs.index("php-checks") + 1] = ["fuzz", "license-check"]
+    needs.append("pr-quality")
+    return reviewed
+
+
 class TransitionTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         current = yaml.load((ROOT / "templates/typo3-extension" / CHECKS).read_text(), Loader=WorkflowLoader)
         cls.current = current
-        reviewed = with_reviewed_org(current)
+        cls.f = split_checks(current)
+        reviewed = with_reviewed_org(cls.f)
         cls.d = with_reviewed_pin(reviewed)
         step = next(step for step in cls.d["jobs"]["supersede"]["steps"] if "run" in step)
         assert step["run"].count(REREAD) == 1, step["run"]
@@ -135,8 +158,9 @@ class TransitionTest(unittest.TestCase):
 
     def test_frozen_whole_document_fingerprints(self):
         # Any canonical change except a harden-runner pin bump still fails here.
-        self.assertEqual(fingerprint(with_reviewed_pin(self.current)), HASH_F)
-        self.assertEqual(fingerprint(with_reviewed_pin(with_reviewed_org(self.current))), HASH_E)
+        self.assertEqual(fingerprint(with_reviewed_pin(self.current)), HASH_G)
+        self.assertEqual(fingerprint(with_reviewed_pin(self.f)), HASH_F)
+        self.assertEqual(fingerprint(with_reviewed_pin(with_reviewed_org(self.f))), HASH_E)
         self.assertEqual(fingerprint(self.d), HASH_D)
         self.assertEqual(fingerprint(self.a), HASH_A)
         self.assertEqual(fingerprint(self.b), HASH_B)
@@ -230,8 +254,9 @@ class TransitionTest(unittest.TestCase):
 
     def test_current_canonical_does_not_accept_either_transition_document(self):
         # B and C both let a run for the head SHA be cancelled or replaced, which
-        # left a failed required check; they must show as drift, not as a transition.
-        for old in (self.a, self.b, self.c):
+        # left a failed required check; F repeats every scan when a draft is lifted.
+        # They must show as drift, not as a transition.
+        for old in (self.a, self.b, self.c, self.f):
             with self.subTest(consumer=fingerprint(old)):
                 self.assert_drift(self.current, old)
         self.assertEqual(self.compare(self.current, self.current).returncode, 0)
