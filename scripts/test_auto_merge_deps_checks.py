@@ -84,6 +84,12 @@ case "$*" in
   "api repos/"*"/rules/branches/"*)
     [ ! -e "$d/rules.fail" ] || { echo "HTTP 502" >&2; exit 1; }
     cat "$d/rules.json" 2>/dev/null || echo '[]' ;;
+  "api repos/"*"/protection")
+    # Needs admin rights, which no workflow token has.
+    echo "Resource not accessible by integration (HTTP 403)" >&2; exit 1 ;;
+  "api repos/"*"/branches/"*)
+    [ ! -e "$d/branch.fail" ] || { echo "HTTP 502" >&2; exit 1; }
+    cat "$d/branch.json" 2>/dev/null || echo '{"name":"main","protected":false,"protection":{"enabled":false,"required_status_checks":{"enforcement_level":"off","contexts":[],"checks":[]}}}' ;;
   "api repos/"*) cat "$d/repo.json" 2>/dev/null || echo '{"allow_squash_merge":false,"allow_merge_commit":true,"allow_auto_merge":false}' ;;
   "pr view "*isInMergeQueue*)
     # The real gh refuses this field: `Unknown JSON field: "isInMergeQueue"`.
@@ -221,13 +227,13 @@ def merge_call(poll, flags="--merge"):
 
 def gate(polls, rules=None, readback=None, fail=(), labels=(), repo=None, head=HEAD, armed=False,
          head_after=None, head_reads=(), late=(), late_fails=0, queue_lag=0, author="dependabot[bot]",
-         owner="lufox-digital"):
+         owner="lufox-digital", branch=None):
     """Run the step script; return (exit code, output, merge calls, polls made).
 
     `rules` is the base branch's rule list, `readback` the pull request as
     the GraphQL read-back returns it after the merge call (default: merged).
     `fail` names stubbed calls that fail: "readback", "disable", "labels", "head",
-    "dequeue", "queue", "rules", "armed" (reading the auto-merge request). `late` are hold labels set after the last read and before
+    "dequeue", "queue", "rules", "branch", "armed" (reading the auto-merge request). `late` are hold labels set after the last read and before
     the merge call; the first `late_fails` reads after that call fail, and the
     first `queue_lag` reads of the queue do not show the entry yet.
     `labels` are the labels right before the merge, `repo` the repository settings.
@@ -235,7 +241,8 @@ def gate(polls, rules=None, readback=None, fail=(), labels=(), repo=None, head=H
     auto-merge request exists. `head_after` = (n, oid) moves the head once the
     checks were read n times. `head_reads` are the answers of the first reads of
     the head, "" for a failed one. Polls without a commit describe HEAD. `author`
-    opened the pull request, in a repository of `owner`.
+    opened the pull request, in a repository of `owner`. `branch` is the answer
+    for the base branch itself, which lists the checks classic protection requires.
     """
     script = yq(STEP + " | .run")
     env_block = json.loads(yq(STEP + " | .env | to_json"))
@@ -257,6 +264,8 @@ def gate(polls, rules=None, readback=None, fail=(), labels=(), repo=None, head=H
             (stubs / "rules.json").write_text(json.dumps(rules))
         (stubs / "readback.json").write_text(json.dumps(readback or MERGED))
         (stubs / "labels.json").write_text(json.dumps({"labels": [{"name": n} for n in labels]}))
+        if branch is not None:
+            (stubs / "branch.json").write_text(json.dumps(branch))
         if repo is not None:
             (stubs / "repo.json").write_text(json.dumps(repo))
         if late:
@@ -628,6 +637,33 @@ class GateTest(unittest.TestCase):
                 code, output, merges, polls = gate([load("t3x-nr-llm-1197"), load("t3x-nr-vault-478")], **settings)
                 self.assertEqual((code, merges, polls), (0, [merge_call(2)], 2), output)
                 self.assertNotIn("central-merge-queue.yml", output)
+
+    # GET repos/lufox-digital/t3x-lf-be-email-confirm/branches/main without a
+    # token on 2026-12-25, reduced to the keys around the required checks.
+    CLASSIC = {"name": "main", "protected": True, "protection": {
+        "enabled": True, "required_status_checks": {
+            "enforcement_level": "non_admins", "contexts": ["ci / All CI checks"],
+            "checks": [{"context": "ci / All CI checks", "app_id": 15368}]}}}
+
+    def test_checks_required_by_classic_protection_leave_the_wait_to_github(self):
+        code, output, merges, polls = gate([load("t3x-nr-llm-1197")], repo=self.NATIVE["repo"],
+                                           branch=self.CLASSIC)
+        self.assertEqual((code, merges, polls), (0, [merge_call(0, "--auto --merge")], 0), output)
+        self.assertIn("has required status checks - letting GitHub hold the merge", output)
+
+    def test_without_a_provable_classic_check_the_job_waits_itself(self):
+        # Pending first, green second: only the second list may merge.
+        polls_in = [load("t3x-nr-llm-1197"), load("t3x-nr-vault-478")]
+        for name, settings in (
+                ("no protection", {}),
+                ("protection without checks", {"branch": {"protection": {"enabled": True}}}),
+                ("unreadable branch", {"branch": self.CLASSIC, "fail": ("branch",)}),
+                ("unreadable rules", {"branch": self.CLASSIC, "fail": ("rules",)}),
+                ("auto-merge off", {"branch": self.CLASSIC, "repo": None}),
+                ("merge queue", {"branch": self.CLASSIC, "rules": [{"type": "merge_queue"}]})):
+            with self.subTest(name):
+                code, output, merges, polls = gate(polls_in, **{"repo": self.NATIVE["repo"], **settings})
+                self.assertEqual((code, merges[0], polls), (0, merge_call(2), 2), output)
 
     def test_merge_is_read_back(self):
         code, output, merges, polls = gate([load("t3x-nr-vault-478")])

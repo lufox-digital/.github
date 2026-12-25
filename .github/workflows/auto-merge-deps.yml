@@ -580,12 +580,13 @@ jobs:
                 NATIVE_GATE=true
               fi
             fi
-            # Classic branch protection needs admin rights, so this call may
-            # 403. That is fine: an unreadable protection config counts as
-            # "cannot prove a gate exists" and falls through to gating here -
-            # slower, never unsafe.
-            if [ "$NATIVE_GATE" != "true" ] && PROT=$(gh api "repos/$REPO/branches/$BASE_REF/protection" 2>/dev/null); then
-              REQ_COUNT=$(printf '%s' "$PROT" | jq '((.required_status_checks.contexts // []) + (.required_status_checks.checks // [])) | length' 2>/dev/null || echo 0)
+            # The branch names the checks that classic branch protection
+            # requires to every reader. Its /protection endpoint needs admin
+            # rights, which this token cannot have. An unreadable answer
+            # counts as "cannot prove a gate exists" and falls through to
+            # gating here - slower, never unsafe.
+            if [ "$NATIVE_GATE" != "true" ] && BRANCH=$(gh api "repos/$REPO/branches/$BASE_REF" 2>/dev/null); then
+              REQ_COUNT=$(printf '%s' "$BRANCH" | jq '.protection.required_status_checks | ((.contexts // []) + (.checks // [])) | length' 2>/dev/null || echo 0)
               if [ "${REQ_COUNT:-0}" -gt 0 ]; then
                 NATIVE_GATE=true
               fi
