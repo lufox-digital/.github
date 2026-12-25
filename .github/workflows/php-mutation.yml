@@ -98,11 +98,11 @@ jobs:
           SCRIPTS=$(composer run-script --list 2>/dev/null || true)
           if [[ -n "$MUTATION_COMMAND" ]]; then
             bash -euo pipefail -c "$MUTATION_COMMAND"
-          elif echo "$SCRIPTS" | grep -q 'ci:mutation:ci'; then
+          elif grep -q 'ci:mutation:ci' <<<"$SCRIPTS"; then
             composer ci:mutation:ci
-          elif echo "$SCRIPTS" | grep -q 'ci:test:php:mutation'; then
+          elif grep -q 'ci:test:php:mutation' <<<"$SCRIPTS"; then
             composer ci:test:php:mutation
-          elif echo "$SCRIPTS" | grep -q 'infection'; then
+          elif grep -q 'infection' <<<"$SCRIPTS"; then
             composer infection
           else
             echo "::error::No mutation script found. Add ci:mutation:ci to composer scripts or set mutation-command."

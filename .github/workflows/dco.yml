@@ -248,8 +248,8 @@ jobs:
             AUTHOR_LC=$(printf '%s' "$AUTHOR_EMAIL" | tr '[:upper:]' '[:lower:]')
             COMMITTER_LC=$(printf '%s' "$COMMITTER_EMAIL" | tr '[:upper:]' '[:lower:]')
 
-            if printf '%s\n' "$SIGNOFF_EMAILS" | grep -qxF "$AUTHOR_LC" \
-              || printf '%s\n' "$SIGNOFF_EMAILS" | grep -qxF "$COMMITTER_LC"; then
+            if grep -qxF "$AUTHOR_LC" <<<"$SIGNOFF_EMAILS" \
+              || grep -qxF "$COMMITTER_LC" <<<"$SIGNOFF_EMAILS"; then
               echo "  ok    ${SHORT}  signed off by ${AUTHOR_LC}"
             else
               SIGNOFF_ONE_LINE=${SIGNOFF_EMAILS//$'\n'/, }

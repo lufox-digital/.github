@@ -501,7 +501,7 @@ jobs:
         run: |
           delimiter="MATRIX_EOF_${RANDOM}${RANDOM}${RANDOM}${RANDOM}"
           while IFS= read -r key; do
-            if ! printf '%s' "$key" | grep -qE '^[A-Za-z_][A-Za-z0-9_]*$'; then
+            if ! grep -qE '^[A-Za-z_][A-Za-z0-9_]*$' <<<"$key"; then
               echo "::error title=Invalid extra-matrix key::'$key' is not a valid identifier"
               exit 1
             fi
@@ -526,7 +526,7 @@ jobs:
           SYMFONY_REQUIRE_INPUT: ${{ inputs.symfony-require }}
         run: |
           value="$SYMFONY_REQUIRE_INPUT"
-          if printf '%s' "$value" | grep -qE '^MATRIX_[A-Z0-9_]+$'; then
+          if grep -qE '^MATRIX_[A-Z0-9_]+$' <<<"$value"; then
             resolved="${!value-}"
             if [ -z "$resolved" ]; then
               echo "::error title=Invalid symfony-require::'$value' is empty - is that key present in extra-matrix?"

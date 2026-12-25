@@ -214,7 +214,7 @@ jobs:
           out="$(molecule "${args[@]}" 2>&1)"; rc=$?
           set -e
           printf '%s\n' "$out"
-          if printf '%s' "$out" | grep -qF -- "$ASSERT_ABSENT"; then
+          if grep -qF -- "$ASSERT_ABSENT" <<<"$out"; then
             echo "::error::forbidden string appeared in molecule output"
             exit 1
           fi
