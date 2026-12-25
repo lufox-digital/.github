@@ -593,6 +593,33 @@ jobs:
             fi
           fi
 
+          # Renovate reports a release that is younger than minimumReleaseAge,
+          # or whose age it cannot read, as a pending renovate/stability-days
+          # status. No branch requires that status, because it exists only on
+          # Renovate's pull requests, so GitHub would merge over it. The loop
+          # below waits for every status, this one included. An update without
+          # the status has no waiting time; an unreadable answer proves nothing.
+          # Renovate sets the status right after its push, so an absent one is
+          # read a second time on its pull requests.
+          if [ "$NATIVE_GATE" = "true" ]; then
+            for attempt in 1 2; do
+              RELEASE_AGE=$(gh api "repos/$REPO/commits/$HEAD_SHA/status?per_page=100" --jq \
+                '[.statuses[] | select(.context == "renovate/stability-days") | .state] | first // "none"' 2>/dev/null) || RELEASE_AGE=unreadable
+              if [ "$RELEASE_AGE" != none ] || [ "$PR_AUTHOR" != "renovate[bot]" ] || [ "$attempt" = 2 ]; then
+                break
+              fi
+              sleep 20
+            done
+            case "$RELEASE_AGE" in
+              success|none) ;;
+              *)
+                NATIVE_GATE=false
+                AGE_HOLD=true
+                echo "::notice::renovate/stability-days is $RELEASE_AGE - gating on the checks here, GitHub would not wait for it."
+                ;;
+            esac
+          fi
+
           if [ "$NATIVE_GATE" = "true" ]; then
             echo "Base branch '$BASE_REF' has required status checks - letting GitHub hold the merge."
 
@@ -651,9 +678,10 @@ jobs:
             echo "::notice::Native auto-merge was refused - gating on the checks here instead."
           fi
 
-          # Reached three ways: auto-merge is disabled, it is enabled but
-          # nothing is required on the base branch, or GitHub refused the
-          # native request above. In all three nothing outside this job
+          # Reached four ways: auto-merge is disabled, it is enabled but
+          # nothing is required on the base branch, the release age is not
+          # known to have passed, or GitHub refused the native request above.
+          # In all four nothing outside this job
           # keeps an unverified dependency bump from landing, so gate here.
           #
           # This is why repos in that state used to keep a hand-rolled copy of
@@ -661,7 +689,7 @@ jobs:
           if [ "$NATIVE_GATE" != "true" ]; then
             if [ "$MERGE_QUEUE" = "true" ]; then
               echo "Merge queue on '$BASE_REF' - every check has to pass before the pull request is enqueued."
-            else
+            elif [ -z "${AGE_HOLD:-}" ]; then
               echo "No required status checks on '$BASE_REF' (allow_auto_merge=$ALLOW_AUTO_MERGE) - gating on the checks here."
             fi
 

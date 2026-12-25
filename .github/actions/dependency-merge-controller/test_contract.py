@@ -44,14 +44,15 @@ class ContractTest(unittest.TestCase):
     # which the approval, the merge and an armed request are bound, and the end
     # of the wait for Renovate on a merge-queue branch, which
     # central-merge-queue.yml enqueues, and the read of the checks that classic
-    # branch protection requires, from the branch itself; action pin bumps
+    # branch protection requires, from the branch itself, and the wait for a release age that has
+    # not passed, which GitHub's own auto-merge does not see; action pin bumps
     # are left out of it. The caller permission contract is
     # checked by test-permissions.sh.
     def test_legacy_reusable_is_unchanged(self):
         root = Path(__file__).resolve().parents[3]
         legacy = root / ".github/workflows/auto-merge-deps.yml"
         self.assertEqual(fingerprint(legacy.read_bytes()),
-                         "e90c9a682c34e781d1803afa1de70be72601d3c366fe7c6b2bf28712bd3b3bfc",
+                         "5cec331a5a2e9d1a8b5df4eeae51672067fbc082a6ca51a5035537c81f5c9b21",
                          msg=".github/workflows/auto-merge-deps.yml changed beyond an action pin or "
                              "version bump. The file is frozen on purpose: revert the edit, or make it "
                              "a deliberate contract change and update this fingerprint in the same PR.")
