@@ -72,7 +72,7 @@ on:
       install-cmd:
         description: "Command that installs the build tooling. Executed via bash -c."
         type: string
-        default: "python -m pip install --upgrade pip build twine"
+        default: "python -m pip install --only-binary=:all: --upgrade pip build twine"
       build-cmd:
         description: "Command that builds the distribution into `dist/`. Executed via bash -c."
         type: string

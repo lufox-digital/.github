@@ -89,7 +89,7 @@ jobs:
           YAMLLINT_DEFAULT_CONFIG: "{extends: default, rules: {line-length: disable, truthy: disable, document-start: disable, braces: {min-spaces-inside: 0, max-spaces-inside: 1}, brackets: {min-spaces-inside: 0, max-spaces-inside: 1}, comments: {min-spaces-from-content: 1}, comments-indentation: disable}}"
           STRICT: ${{ inputs.strict }}
         run: |
-          pip install --quiet yamllint
+          pip install --only-binary=:all: --quiet yamllint
           set +e
           # If the caller repo has its own yamllint config file, prefer it;
           # otherwise fall back to our inline defaults.

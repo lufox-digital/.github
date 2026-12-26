@@ -111,10 +111,10 @@ jobs:
         env:
           AUDIT_LEVEL: ${{ inputs.audit-level }}
         run: |
-          bun install --frozen-lockfile
-          # --ignore-scripts: don't run the consumer's prepare/postinstall
-          # hooks (e.g. husky) during lockfile synthesis — they need a full
-          # install and would fail with exit 127.
+          # --ignore-scripts: the audit needs no lifecycle script of the consumer
+          # or of a package, and during the lockfile synthesis a prepare hook
+          # (e.g. husky) would fail with exit 127.
+          bun install --frozen-lockfile --ignore-scripts
           npm i --package-lock-only --ignore-scripts
           npm audit --audit-level="$AUDIT_LEVEL"
 

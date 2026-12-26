@@ -114,19 +114,19 @@ jobs:
         run: |
           uv sync --all-extras --dev --frozen
           uv export --format requirements-txt --no-hashes --no-emit-project > /tmp/requirements.txt
-          uv run pip install pip-audit
+          uv run --no-sync pip install --only-binary=:all: pip-audit
 
       - name: Produce pinned requirements (poetry)
         if: inputs.package-manager == 'poetry'
         run: |
           pipx install poetry
           poetry export --with dev --without-hashes -f requirements.txt -o /tmp/requirements.txt
-          pip install pip-audit
+          pip install --only-binary=:all: pip-audit
 
       - name: Produce pinned requirements (pip)
         if: inputs.package-manager == 'pip'
         run: |
-          pip install --upgrade pip pip-audit
+          pip install --only-binary=:all: --upgrade pip pip-audit
           if [ -f requirements.txt ]; then
             cp requirements.txt /tmp/requirements.txt
           elif [ -f requirements-dev.txt ]; then
@@ -144,7 +144,7 @@ jobs:
           PACKAGE_MANAGER: ${{ inputs.package-manager }}
         run: |
           if [ "$PACKAGE_MANAGER" = "uv" ]; then
-            uv run pip-audit --requirement /tmp/requirements.txt
+            uv run --no-sync pip-audit --requirement /tmp/requirements.txt
           else
             pip-audit --requirement /tmp/requirements.txt
           fi
@@ -181,8 +181,8 @@ jobs:
 
       - name: Install bandit
         run: |
-          python -m pip install --upgrade pip
-          pip install 'bandit[toml]'
+          python -m pip install --only-binary=:all: --upgrade pip
+          pip install --only-binary=:all: 'bandit[toml]'
 
       - name: Resolve bandit target
         id: target
@@ -270,7 +270,7 @@ jobs:
       - name: Install project (pip)
         if: inputs.package-manager == 'pip'
         run: |
-          pip install --upgrade pip
+          pip install --only-binary=:all: --upgrade pip
           pip install -e '.[dev]' 2>/dev/null || pip install -e . 2>/dev/null || pip install -r requirements.txt
 
       - name: Install project + cyclonedx (poetry, same venv)
@@ -282,7 +282,7 @@ jobs:
         run: |
           pipx install poetry
           poetry install --with dev
-          poetry run pip install cyclonedx-bom
+          poetry run pip install --only-binary=:all: cyclonedx-bom
 
       - name: Install cyclonedx-bom (uv/pip)
         if: inputs.package-manager != 'poetry'
@@ -290,9 +290,9 @@ jobs:
           PACKAGE_MANAGER: ${{ inputs.package-manager }}
         run: |
           if [ "$PACKAGE_MANAGER" = "uv" ]; then
-            uv run pip install cyclonedx-bom
+            uv run --no-sync pip install --only-binary=:all: cyclonedx-bom
           else
-            pip install cyclonedx-bom
+            pip install --only-binary=:all: cyclonedx-bom
           fi
 
       - name: Generate CycloneDX SBOM
@@ -300,7 +300,9 @@ jobs:
           PACKAGE_MANAGER: ${{ inputs.package-manager }}
         run: |
           case "$PACKAGE_MANAGER" in
-            uv)     uv run cyclonedx-py environment --of JSON -o sbom.cdx.json ;;
+            # pip comes from the runner's Python, so the tool sits outside the
+            # project environment and has to be told which one to describe.
+            uv)     uv run --no-sync cyclonedx-py environment --of JSON -o sbom.cdx.json .venv ;;
             poetry) poetry run cyclonedx-py environment --of JSON -o sbom.cdx.json ;;
             pip)    cyclonedx-py environment --of JSON -o sbom.cdx.json ;;
           esac
