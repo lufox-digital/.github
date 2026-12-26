@@ -1,5 +1,5 @@
 # Weekly fleet-wide template-drift scan. Iterates over every repository that
-# consumes a netresearch/.github template, compares its .github/ tree to the
+# consumes a lufox-digital/.github template, compares its .github/ tree to the
 # matching template, and opens/updates one issue per drifting repo.
 #
 # The fleet is discovered, not listed: a repository declares its membership by
@@ -143,7 +143,7 @@ jobs:
           ## Template drift detected
 
           Repo: \`$TARGET_REPO\`
-          Template: \`$TEMPLATE_NAME\` (netresearch/.github)
+          Template: \`$TEMPLATE_NAME\` (lufox-digital/.github)
           Scan date: $(date -u +"%Y-%m-%dT%H:%M:%SZ")
 
           Auto-opened by \`.github/workflows/drift-scan.yml\`. Resolve by running

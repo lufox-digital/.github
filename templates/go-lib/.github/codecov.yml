@@ -1,4 +1,4 @@
-# Codecov configuration managed by netresearch/.github/templates/
+# Codecov configuration managed by lufox-digital/.github/templates/
 # Declares the three test-tier flags emitted by go-check.yml so flag-scoped
 # uploads accumulate instead of overwriting each other.
 

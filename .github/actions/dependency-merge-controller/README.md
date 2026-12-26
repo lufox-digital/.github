@@ -11,7 +11,7 @@ directly merges, removes queue entries or executes PR code. The legacy
 `auto-merge-deps.yml` reusable and all its existing callers remain unchanged.
 
 The new caller invokes
-`netresearch/.github/.github/workflows/dependency-merge-controller.yml@main` and
+`lufox-digital/.github/.github/workflows/dependency-merge-controller.yml@main` and
 grants `contents: write`, `pull-requests: write`, `actions: read`, `checks: read`
 and `statuses: read`, including in observation mode. The required `phase` is
 exactly `prepare` or `evaluate`. `caller-workflow` identifies the executing

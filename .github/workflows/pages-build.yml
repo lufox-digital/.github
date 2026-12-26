@@ -105,7 +105,7 @@
 #
 # It is the CALLING repository's GITHUB_TOKEN for this run (a reusable
 # workflow runs in the caller's repository context; `github.token` here is not
-# a token for netresearch/.github), capped at this job's `contents: read`.
+# a token for lufox-digital/.github), capped at this job's `contents: read`.
 # The cap is real: GitHub only lets permissions be maintained or reduced
 # through a reusable-workflow chain, never elevated, so a caller cannot widen
 # it. At `contents: read` the token cannot push, tag, cut a release, comment,

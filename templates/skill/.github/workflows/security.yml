@@ -21,7 +21,7 @@ name: Security
 # Top-level `permissions: {}` denies everything by default; each reusable
 # caller job re-declares the exact union its reusable's jobs require, so the
 # token passed to each reusable is fully explicit and never relies on the
-# repo default. This is the same pattern proven in netresearch/.github's
+# repo default. This is the same pattern proven in lufox-digital/.github's
 # go-app template (top {} + per-job security-events: write).
 
 on:

@@ -2,7 +2,7 @@
 
 Org-wide reusable workflows for container repos (Dockerfile-based deliverables
 published to ghcr.io). All workflows are versioned by their location in
-`netresearch/.github` and pinned by caller refs (`@main` or a SHA).
+`lufox-digital/.github` and referenced by callers with `@main`.
 
 Consumer repos: [snipe-it-docker-compose-stack](https://github.com/lufox-digital/snipe-it-docker-compose-stack),
 [phpbu-docker](https://github.com/lufox-digital/phpbu-docker), more to follow.

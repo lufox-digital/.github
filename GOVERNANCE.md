@@ -1,6 +1,6 @@
 # Governance
 
-This document describes how decisions are made in the public repositories of the `netresearch` GitHub organisation, who holds which role, and who has access to sensitive resources. It applies to every repository that does not carry its own `GOVERNANCE.md`. A repository-specific file takes precedence over this one.
+This document describes how decisions are made in the public repositories of the `lufox-digital` GitHub organisation, who holds which role, and who has access to sensitive resources. It applies to every repository that does not carry its own `GOVERNANCE.md`. A repository-specific file takes precedence over this one.
 
 ## Ownership
 

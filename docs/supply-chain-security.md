@@ -8,7 +8,7 @@
 | 2. Dependency review | `dependency-review-action` | All repos (org-wide default) | On every PR |
 | 3. Package audit | `pnpm audit` / `composer audit` | Repos with audit workflow | On every PR |
 | 4. Version deny-list | Renovate org preset `packageRules` | All repos with Renovate | Before PR creation |
-| 5. Action SHA-pinning | zizmor `unpinned-uses` (external → hash-pin, `netresearch/*` → ref-pin) | All repos with the zizmor audit | On every PR |
+| 5. Action SHA-pinning | zizmor `unpinned-uses` (external → hash-pin, `lufox-digital/*` → ref-pin) | All repos with the zizmor audit | On every PR |
 
 See [SHA-Pinning Policy (ADR)](design/sha-pinning-policy.md) for how external actions are hash-pinned while org-owned reusable workflows track `@main`, and how zizmor, Renovate, SonarCloud and Scorecard implement it.
 
@@ -31,10 +31,15 @@ When a supply chain attack is discovered:
 2. **Check which repos are affected** — search lockfiles:
 
    ```bash
-   gh api search/code --method GET \
-     -f q='"<package>@<version>" org:netresearch filename:*lock*' \
-     --jq '.items[].repository.full_name'
+   gh api search/code --method GET --paginate \
+     -f q='"<package>" org:lufox-digital filename:lock' -f per_page=100 \
+     --jq '.items[] | .repository.full_name + " " + .path' | sort -u
    ```
+
+   Then read the version in each hit. `package-lock.json` and `composer.lock` hold
+   it in a field of its own, so a search for `<package>@<version>` misses them. The
+   search covers default branches and files under 384 KB. It takes no wildcard:
+   `filename:*lock*` finds nothing and reports no error.
 
 ### Short-term (within 24 hours)
 
@@ -50,7 +55,7 @@ When a supply chain attack is discovered:
 ## Workflow Architecture
 
 ```text
-netresearch/.github (org-wide)
+lufox-digital/.github (org-wide)
 ├── dependency-review.yml    ← runs on ALL repos automatically (org-wide default)
 ├── auto-merge-deps.yml      ← reusable, called by repos
 ├── codeql.yml               ← reusable
@@ -65,7 +70,7 @@ netresearch/.github (org-wide)
 ├── pr-quality.yml           ← reusable
 └── stale.yml                ← reusable
 
-netresearch/typo3-ci-workflows (TYPO3/PHP-specific)
+lufox-digital/typo3-ci-workflows (TYPO3/PHP-specific)
 ├── ci.yml                   ← PHP lint, PHPStan, PHPUnit
 ├── security.yml             ← composer audit + delegates betterleaks to .github
 ├── docs.yml                 ← TYPO3 documentation rendering
@@ -77,7 +82,7 @@ netresearch/typo3-ci-workflows (TYPO3/PHP-specific)
 ├── release.yml              ← GitHub release with SBOMs
 └── (generic wrappers)       ← backward-compat, delegate to .github
 
-netresearch/renovate-config
+lufox-digital/renovate-config
 └── default.json             ← org-wide Renovate preset (stability delay, deny-lists)
 ```
 

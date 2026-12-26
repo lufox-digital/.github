@@ -8,7 +8,7 @@ A scheduled workflow is failing when its last --runs scheduled runs, all
 completed within the last --days days, ended in failure, cancelled,
 timed_out or startup_failure. For each repository with at least one failing
 workflow, an issue titled "Scheduled runs failing: <repo>" is opened in
-netresearch/.github, or updated if one is open. An open issue whose
+lufox-digital/.github, or updated if one is open. An open issue whose
 repository has no failing scheduled workflow any more is closed. --dry-run
 prints the actions instead of performing them.
 

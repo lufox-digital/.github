@@ -7,7 +7,7 @@ Usage:
 A Renovate pull request is stuck when it has been open for more than --days
 days and its head commit's combined check state is FAILURE or ERROR. For each
 repository with at least one stuck pull request, an issue titled
-"Renovate stuck: <repo>" is opened in netresearch/.github, or updated if one
+"Renovate stuck: <repo>" is opened in lufox-digital/.github, or updated if one
 is open.
 An open issue whose repository has no stuck pull request any more is closed.
 --dry-run prints the actions instead of performing them.

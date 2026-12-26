@@ -1,8 +1,8 @@
 # Reusable-workflow permission contract
 
 Authoritative reference for the `GITHUB_TOKEN` permissions a **caller** must grant
-when invoking a `netresearch/.github`, `netresearch/typo3-ci-workflows`, or
-`netresearch/typo3-docs-ci-workflows` reusable workflow.
+when invoking a `lufox-digital/.github`, `lufox-digital/typo3-ci-workflows`, or
+`lufox-digital/typo3-docs-ci-workflows` reusable workflow.
 
 > **Why this exists.** Under-granting a reusable workflow's permissions does not
 > degrade gracefully — it **rejects the whole workflow at startup**
@@ -44,7 +44,7 @@ Grant **at least** these scopes at the calling job. (Each reusable also carries
 this in its own `# CALLER REQUIREMENTS` header — that header is the source of
 truth; this table is the index.)
 
-### `netresearch/.github`
+### `lufox-digital/.github`
 
 | reusable | required caller permissions |
 | --- | --- |
@@ -77,7 +77,7 @@ truth; this table is the index.)
 | `lint-*.yml` / `php-ci.yml` / `python-ci.yml` / `python-build.yml` / `python-audit.yml` / `ansible-lint.yml` / `ansible-molecule.yml` / `ts-check.yml` / `node-audit.yml` / `node-test.yml` / `node-build.yml` / `lint-compose.yml` / `sonarqube.yml` / `smoke-test-container.yml` / `lint-container.yml` / `check-template-drift.yml` | `contents: read` |
 | `release-version.yml` | `contents: read`, `pull-requests: read` |
 
-### `netresearch/typo3-ci-workflows`
+### `lufox-digital/typo3-ci-workflows`
 
 | reusable | required caller permissions |
 | --- | --- |
@@ -86,7 +86,7 @@ truth; this table is the index.)
 | `fuzz.yml` / `license-check.yml` / `e2e.yml` / `extended-testing.yml` / `docs.yml` / `republish.yml` / `publish-*.yml` | `contents: read` |
 | `release.yml` / `release-typo3-extension.yml` | `contents: write`, `id-token: write`, `attestations: write` |
 
-### `netresearch/typo3-docs-ci-workflows`
+### `lufox-digital/typo3-docs-ci-workflows`
 
 | reusable | required caller permissions |
 | --- | --- |
