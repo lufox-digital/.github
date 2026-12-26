@@ -1,4 +1,4 @@
-# Agent Guide — netresearch/.github
+# Agent Guide — lufox-digital/.github
 
 Organization-level community health files, reusable GitHub Actions workflows,
 and the repository templates under `templates/` that consumer repos are kept in
@@ -34,7 +34,7 @@ template is detected and reconciled by dedicated tooling:
   `Template drift: <repo> vs <template>` issues and auto-closes them once drift
   is gone — so after merging fixes, dispatch the scan to close immediately
   instead of waiting for the next schedule.
-- **Fix:** `scripts/sync-template.sh <template> netresearch/<repo>`
+- **Fix:** `scripts/sync-template.sh <template> lufox-digital/<repo>`
   SSH-clones the consumer, copies the template `.github/` tree, commits with
   `-S --signoff`, pushes a `sync/...` branch, and opens a draft PR
   (`--no-draft` for a ready one; `--trailer "Key: Value"`, repeatable, adds

@@ -6,7 +6,7 @@
 # optional PHPStan / PHPUnit / PHP-CS-Fixer / Rector / coverage steps.
 #
 # TYPO3 *extensions* should keep using
-# `netresearch/typo3-ci-workflows/.github/workflows/ci.yml` — but this
+# `lufox-digital/typo3-ci-workflows/.github/workflows/ci.yml` — but this
 # workflow does support TYPO3 extension repos that need a one-shot
 # `composer require typo3/cms-core:VERSION` before install via the
 # `pre-install-cmd` input (used by `news_importicsxml`, `nr-landingpage`,
@@ -78,7 +78,7 @@
 #
 # Caller pattern (chained with SonarQube/SonarCloud — Clover coverage):
 #
-#   The org-standard `netresearch/.github/.github/workflows/sonarqube.yml`
+#   The org-standard `lufox-digital/.github/.github/workflows/sonarqube.yml`
 #   reusable is intentionally language-agnostic: it runs the scanner in a
 #   separate job that does its own checkout and never downloads sibling
 #   artifacts. That means a sibling `php-ci` job's coverage cannot reach

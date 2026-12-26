@@ -1,7 +1,7 @@
 """Shared issue handling for the fleet scans in this directory.
 
 renovate-stuck.py and scheduled-failing.py each keep one issue per
-repository in netresearch/.github: opened while the repository has a
+repository in lufox-digital/.github: opened while the repository has a
 finding, updated on later runs, closed once the finding is gone. This module
 holds that part, so both scans file and close issues the same way.
 

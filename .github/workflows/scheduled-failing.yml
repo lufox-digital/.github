@@ -1,5 +1,5 @@
 # Daily fleet-wide scan for scheduled workflows whose last runs keep failing.
-# Opens or updates one issue per repository in netresearch/.github and closes
+# Opens or updates one issue per repository in lufox-digital/.github and closes
 # it once a scheduled run of each workflow succeeds again.
 #
 # A scheduled run has no pull request and no author, so a red one tells no

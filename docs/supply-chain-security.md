@@ -8,7 +8,7 @@
 | 2. Dependency review | `dependency-review-action` | All repos (org-wide default) | On every PR |
 | 3. Package audit | `pnpm audit` / `composer audit` | Repos with audit workflow | On every PR |
 | 4. Version deny-list | Renovate org preset `packageRules` | All repos with Renovate | Before PR creation |
-| 5. Action SHA-pinning | zizmor `unpinned-uses` (external → hash-pin, `netresearch/*` → ref-pin) | All repos with the zizmor audit | On every PR |
+| 5. Action SHA-pinning | zizmor `unpinned-uses` (external → hash-pin, `lufox-digital/*` → ref-pin) | All repos with the zizmor audit | On every PR |
 
 See [SHA-Pinning Policy (ADR)](design/sha-pinning-policy.md) for how external actions are hash-pinned while org-owned reusable workflows track `@main`, and how zizmor, Renovate, SonarCloud and Scorecard implement it.
 
@@ -32,7 +32,7 @@ When a supply chain attack is discovered:
 
    ```bash
    gh api search/code --method GET \
-     -f q='"<package>@<version>" org:netresearch filename:*lock*' \
+     -f q='"<package>@<version>" org:lufox-digital filename:*lock*' \
      --jq '.items[].repository.full_name'
    ```
 
@@ -50,7 +50,7 @@ When a supply chain attack is discovered:
 ## Workflow Architecture
 
 ```text
-netresearch/.github (org-wide)
+lufox-digital/.github (org-wide)
 ├── dependency-review.yml    ← runs on ALL repos automatically (org-wide default)
 ├── auto-merge-deps.yml      ← reusable, called by repos
 ├── codeql.yml               ← reusable
@@ -65,7 +65,7 @@ netresearch/.github (org-wide)
 ├── pr-quality.yml           ← reusable
 └── stale.yml                ← reusable
 
-netresearch/typo3-ci-workflows (TYPO3/PHP-specific)
+lufox-digital/typo3-ci-workflows (TYPO3/PHP-specific)
 ├── ci.yml                   ← PHP lint, PHPStan, PHPUnit
 ├── security.yml             ← composer audit + delegates betterleaks to .github
 ├── docs.yml                 ← TYPO3 documentation rendering
@@ -77,7 +77,7 @@ netresearch/typo3-ci-workflows (TYPO3/PHP-specific)
 ├── release.yml              ← GitHub release with SBOMs
 └── (generic wrappers)       ← backward-compat, delegate to .github
 
-netresearch/renovate-config
+lufox-digital/renovate-config
 └── default.json             ← org-wide Renovate preset (stability delay, deny-lists)
 ```
 

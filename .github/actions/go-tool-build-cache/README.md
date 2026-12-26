@@ -6,7 +6,7 @@ The default path retains the existing installers; every scan/report and every
 independent native job remains. Golangci and govulncheck `latest` resolution is
 unchanged and receives no new cache.
 
-The owning first-party action is called at `netresearch/.github/...@main`.
+The owning first-party action is called at `lufox-digital/.github/...@main`.
 Its actual helper/descriptor digest is printed and forms part of the key;
 native qualification must also retain the downloaded action's resolved SHA.
 

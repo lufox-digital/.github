@@ -1,5 +1,5 @@
 # Daily fleet-wide scan for Renovate pull requests that are stuck red. Opens or
-# updates one issue per repository in netresearch/.github and closes it once
+# updates one issue per repository in lufox-digital/.github and closes it once
 # the repository has no stuck Renovate pull request any more.
 #
 # Renovate merges only green pull requests; a red one stays open and tells no
