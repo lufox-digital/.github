@@ -172,7 +172,7 @@ jobs:
         env:
           PIP_PACKAGES: ${{ inputs.pip-packages }}
         run: |
-          python3 -m pip install --upgrade pip
+          python3 -m pip install --only-binary=:all: --upgrade pip
           # shellcheck disable=SC2086  # intended word-splitting of the package list
           printf '%s\n' $PIP_PACKAGES | xargs -r python3 -m pip install
 
