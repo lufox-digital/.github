@@ -31,14 +31,15 @@ When a supply chain attack is discovered:
 2. **Check which repos are affected** — search lockfiles:
 
    ```bash
-   gh api search/code --method GET \
-     -f q='"<package>@<version>" org:lufox-digital filename:lock' \
-     --jq '.items[].repository.full_name'
+   gh api search/code --method GET --paginate \
+     -f q='"<package>" org:lufox-digital filename:lock' -f per_page=100 \
+     --jq '.items[] | .repository.full_name + " " + .path' | sort -u
    ```
 
-   The code search takes no wildcard: `filename:*lock*` finds nothing and reports
-   no error. `composer.lock` holds name and version in two fields, so search for the
-   name with `filename:composer.lock` and read the version in each hit.
+   Then read the version in each hit. `package-lock.json` and `composer.lock` hold
+   it in a field of its own, so a search for `<package>@<version>` misses them. The
+   search covers default branches and files under 384 KB. It takes no wildcard:
+   `filename:*lock*` finds nothing and reports no error.
 
 ### Short-term (within 24 hours)
 
