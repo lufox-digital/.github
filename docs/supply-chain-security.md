@@ -32,9 +32,13 @@ When a supply chain attack is discovered:
 
    ```bash
    gh api search/code --method GET \
-     -f q='"<package>@<version>" org:lufox-digital filename:*lock*' \
+     -f q='"<package>@<version>" org:lufox-digital filename:lock' \
      --jq '.items[].repository.full_name'
    ```
+
+   The code search takes no wildcard: `filename:*lock*` finds nothing and reports
+   no error. `composer.lock` holds name and version in two fields, so search for the
+   name with `filename:composer.lock` and read the version in each hit.
 
 ### Short-term (within 24 hours)
 
