@@ -72,18 +72,20 @@ template is detected and reconciled by dedicated tooling:
   run, then dispatch `template-sync.yml` with `dry-run` and compare. A consumer
   workflow that the change removes or renames may be a required check in
   classic branch protection, which `rules/branches/main` does not show.
-- **Order of a template rollout:** after the merge of a template change, every
-  new run of `drift / Template drift` fails in a consumer, on `main` and on
-  pull requests, until that consumer is synced. Where the check is required
-  (t3x-nr-vault), nothing merges until then. So:
+- **Order of a template rollout:** after the merge of a template change, a new
+  run of `drift / Template drift` fails in every consumer that the change makes
+  differ, on `main` and on pull requests, until that consumer is synced. Where
+  the check is required (t3x-nr-vault), nothing merges until then. So:
   1. Open the consumers' sync pull requests before the merge, with
      `scripts/sync-template.sh <template> <owner/repo>` from a checkout of the
      template branch. `template-sync.yml` cannot do this: it is a dry run on
      any ref but `main`. Leave them as drafts and let their other checks run.
+     Neither tool deletes a file that left the template: `git rm` it in each
+     consumer.
   2. Merge the template change.
-  3. Re-run the failed drift job of each sync pull request, mark it ready and
-     merge it. Start with the consumers that require the check or have waiting
-     pull requests.
+  3. Re-run the drift job of each sync pull request where it failed, mark the
+     pull request ready and merge it. Start with the consumers that require the
+     check or have waiting pull requests.
   4. Update every other open pull request whose drift check is red with the
      new base branch. A re-run alone tests the old merge ref.
 
