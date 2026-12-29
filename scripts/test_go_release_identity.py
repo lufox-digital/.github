@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import unittest
@@ -155,6 +156,28 @@ fi
                 if marker.exists():
                     self.assertEqual(item["name"], "Publish draft release")
                     marker.unlink()
+
+    def test_image_tag_latest_moves_only_with_the_highest_stable_release(self):
+        """Keep the image tag latest on 3.x when a 2.x patch follows it."""
+        flags = step("release-go-app", "preflight", "Compute prerelease and make_latest flags")
+        flavor = step("release-go-app", "container", "Gather Docker metadata")["with"]["flavor"]
+        choice = re.fullmatch(r"latest=\$\{\{ needs\.preflight\.outputs\.make-latest == 'true'"
+                              r" && '(\w+)' \|\| '(\w+)' \}\}", flavor)
+        self.assertIsNotNone(choice, flavor)
+        # Tag to release, the published stable releases, latest= for docker/metadata-action.
+        for tag, releases, expected in (("v1.0.0", "", "auto"),
+                                        ("v2.1.5", "v2.1.4\nv2.1.3", "auto"),
+                                        ("v3.0.0", "v2.1.5\nv2.1.4", "auto"),
+                                        ("v3.0.0", "v3.0.0-dev1\nv2.1.5", "auto"),
+                                        ("v2.1.6", "v3.0.0\nv2.1.5", "false"),
+                                        ("v2.9.0", "v2.10.0", "false"),
+                                        ("v4.0.0-rc.1", "v3.0.0", "false")):
+            with self.subTest(tag=tag, releases=releases):
+                # The gh stub answers every API call with REMOTE_TAG_OBJECT.
+                result, values = self.execute(flags, TAG=tag, REMOTE_TAG_OBJECT=releases,
+                                              PRERELEASE_INPUT="auto", MAKE_LATEST_INPUT="auto")
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(choice[1] if values["make_latest"] == "true" else choice[2], expected)
 
     def test_native_graph_race_and_platform_contracts_remain(self):
         """Retain native jobs, race tests, platform scope and immutable checkouts."""
