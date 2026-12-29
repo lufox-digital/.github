@@ -52,6 +52,8 @@ jobs:
         run: python3 -m unittest discover -s scripts -p 'test_go_mutation_shards.py' -v
       - name: Check which shared Go and Node.js jobs run on a push of the merge queue
         run: python3 -m unittest discover -s scripts -p 'test_queue_push_jobs.py' -v
+      - name: Check which composer manifest the SBOM of a bake target declares
+        run: python3 -m unittest discover -s scripts -p 'test_bake_sbom_manifest.py' -v
       - name: Check the API commit and pull request of the template sync
         run: python3 -m unittest discover -s scripts -p 'test_sync_template_pr.py' -v
 

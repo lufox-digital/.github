@@ -53,7 +53,7 @@
 # when any part of it matches a secret ("Skip output ... since it may contain
 # secret"), and raw bake metadata carries the build definition incl. build
 # args — one masked token empties the input and the attest matrix dies at
-# startup, invisibly. The filtered subjects list is name+digest only.
+# startup, invisibly. The filtered subjects list holds names and digests only.
 #
 # Verify afterwards with:
 #   gh attestation verify oci://<image>@<digest> --owner <org>
