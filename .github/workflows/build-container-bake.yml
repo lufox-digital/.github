@@ -346,6 +346,7 @@ jobs:
       security-events: write
       id-token: write
     outputs:
+      commit: ${{ steps.checkout.outputs.commit }}
       metadata: ${{ steps.bake.outputs.metadata }}
       tags: ${{ steps.images.outputs.tags }}
       sbom-subjects: ${{ steps.sbomsubjects.outputs.subjects }}
@@ -356,6 +357,7 @@ jobs:
           egress-policy: audit
 
       - name: Checkout
+        id: checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.ref || github.ref }}
@@ -786,10 +788,12 @@ jobs:
         with:
           egress-policy: audit
 
+      # The commit that the bake job built, not the ref: a branch can move while
+      # the images build, and the signed SBOM has to list what is in the image.
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.ref || github.ref }}
+          ref: ${{ needs.bake.outputs.commit }}
           persist-credentials: false
 
       - name: Log in to ${{ inputs.registry }}
