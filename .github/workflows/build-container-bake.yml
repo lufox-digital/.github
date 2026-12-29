@@ -864,7 +864,6 @@ jobs:
             --output-format=JSON \
             --spec-version=1.6 \
             --omit=dev \
-            --omit=plugin \
             --output-reproducible \
             --output-file="${RUNNER_TEMP}/sbom/sbom-app.cdx.json")
           echo "present=true" >> "$GITHUB_OUTPUT"
