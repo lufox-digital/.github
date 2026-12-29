@@ -106,7 +106,7 @@ on:
         type: string
         default: "auto"
       make-latest:
-        description: "make_latest override: 'auto' (compute from semver vs existing releases), 'true', or 'false'."
+        description: "Whether this release is the latest one, for the GitHub release and the image tag 'latest': 'auto' (compute from semver vs existing releases), 'true', or 'false'."
         required: false
         type: string
         default: "auto"
@@ -302,7 +302,8 @@ jobs:
                 MAKE_LATEST=false
               else
                 ALL_TAGS=$(gh api "repos/$REPO/releases" --paginate --jq '.[] | select(.draft==false and .prerelease==false) | .tag_name')
-                SEMVER_RE_GREP='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$'
+                # Without suffixed tags: sort -V puts v3.0.0-dev1 above v3.0.0.
+                SEMVER_RE_GREP='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(\+[0-9A-Za-z.-]+)?$'
                 EXISTING=$(printf '%s\n' "$ALL_TAGS" | grep -E "$SEMVER_RE_GREP" || true)
                 if [ -z "$EXISTING" ]; then
                   MAKE_LATEST=true
@@ -611,6 +612,9 @@ jobs:
           SEMVER_REF: ${{ needs.preflight.outputs.tag }}
         with:
           images: ${{ env.IMAGE_REF }}
+          # `auto` adds `latest` to every stable tag. A 2.x patch after 3.0.0
+          # would move it back to 2.x, so only the highest release gets `auto`.
+          flavor: latest=${{ needs.preflight.outputs.make-latest == 'true' && 'auto' || 'false' }}
           tags: |
             type=semver,pattern={{version}},value=${{ env.SEMVER_REF }}
             type=semver,pattern={{major}}.{{minor}},value=${{ env.SEMVER_REF }}
