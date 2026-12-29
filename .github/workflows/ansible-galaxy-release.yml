@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Lufox Digital GmbH
 #
-# Reusable "Ansible Galaxy release" — imports an Ansible role into
-# Ansible Galaxy on a version tag, and optionally creates a matching
-# GitHub Release. Centralizes the checkout + robertdebock/galaxy-action
-# (and the checkout + `gh release create`) pairs that are currently
+# Reusable "Ansible Galaxy release" — on a version tag of an Ansible role it
+# creates a GitHub Release (`create-github-release: true`) and imports the
+# role into Ansible Galaxy (`publish-to-galaxy: true`). Both are off by
+# default: releases go to GitHub, our playbooks load the role from Git.
+# Centralizes the checkout + robertdebock/galaxy-action (and the checkout + `gh release create`) pairs that are currently
 # inlined across the netresearch ansible-role-* repos
 # (ansible_role_docker_containers, ansible-role-gitlab-runner, …), so the
 # pinned action versions live in ONE place instead of being bumped per
@@ -25,10 +26,12 @@
 #   jobs:
 #     release:
 #       uses: lufox-digital/.github/.github/workflows/ansible-galaxy-release.yml@main
+#       with:
+#         publish-to-galaxy: true
 #       secrets:
 #         galaxy_api_key: ${{ secrets.GALAXY_API_KEY }}
 #
-# Caller pattern (Galaxy import + GitHub Release):
+# Caller pattern (GitHub Release only):
 #
 #   jobs:
 #     release:
@@ -51,6 +54,13 @@ name: Ansible Galaxy Release (reusable)
 on:
   workflow_call:
     inputs:
+      publish-to-galaxy:
+        description: >-
+          Import the role into Ansible Galaxy. Off by default: releases go
+          to GitHub, our playbooks load the role from Git.
+        required: false
+        type: boolean
+        default: false
       git-branch:
         description: >-
           Branch galaxy-action imports the role from. Ansible Galaxy
@@ -97,6 +107,7 @@ permissions: {}
 jobs:
   galaxy:
     name: Publish on Ansible Galaxy
+    if: ${{ inputs.publish-to-galaxy }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
