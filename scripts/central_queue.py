@@ -5,8 +5,9 @@ auto-merge-deps.yml approves a Renovate pull request on a merge-queue branch and
 does not wait for its checks (#639). This script is what enqueues it: it runs on
 a schedule, lists the open Renovate pull requests of the organisation whose base
 branch has a merge queue, checks every condition auto-merge-deps.yml checks
-before a merge and enqueues the ones that pass. It prints one line per pull
-request with the decision.
+before a merge and enqueues the ones that pass. For a red one that is behind a
+repaired base branch it requests the rebase that Renovate leaves out. It prints
+one line per pull request with the decision.
 
 The conditions come from auto-merge-deps.yml, not from a copy: the check query
 and the program that reduces it (CHECKS_QUERY, CHECKS_SELECT) and the program
@@ -35,12 +36,49 @@ does; when it cannot be cleared the pull request is left alone. The enqueue is
 bound to the head commit that was read (expectedHeadOid), so a push in between
 is refused by GitHub.
 
-Exit status: 0 when every pull request got a decision, 1 when a read, a clearing
-or the enqueue failed for one, or the run ran out of time. A pull request GitHub
-refuses to enqueue for a reason in its own state (not mergeable, conflicts,
-review required, already queued) is a decision; a missing permission, a rate
-limit, a bad credential, a server or transport error and any message not in
-that list are failures.
+Renovate does not rebase a red pull request on such a branch: it turns
+rebaseWhen=auto into "conflicted" when the base branch has a merge queue
+(determineRebaseWhenValue in lib/workers/repository/update/branch/reuse.ts), so
+a pull request that failed because the base branch was broken stays red after the
+repair. This script then ticks the rebase box in Renovate's description, which
+Renovate reads on its next run (rebaseCheck in branch/check-existing.ts). It does
+so for a pull request it skips for a failed check, and for a held one with a
+failed check, when all of these hold (a pull request skipped for an earlier
+reason, such as a missing approval, is not considered):
+
+- the label stop-updating is not set; Renovate obeys the box in spite of it
+- every commit is Renovate's; on request Renovate rebuilds the branch and would
+  discard a commit of a person
+- the base branch has commits that the head does not contain
+- the head commit is older than 24 hours
+- the description has one rebase box, Renovate's own, and it is not ticked
+- no rebase was requested for this base commit before, and none for any base
+  commit in the last 7 days
+- on the base branch, no required check and no check that failed on the pull
+  request is red in its newest finished run that was not skipped, each required
+  check has a green or skipped run on the last commits (BASE_COMMITS), and the
+  green run of a failed check finished after the failure on the pull request;
+  base_not_green has the rest
+- no review asks for changes, and a held pull request is one that Renovate does
+  not merge itself
+- the repository is one this script enqueues for, the pull request is still open,
+  and neither its head nor the base branch has moved, when both are read again
+  before the edit
+
+One run asks for at most 4 rebases (REBASES_PER_RUN), the pull requests with the
+oldest head commits first; the others wait for a later run.
+
+The state behind "once" is the edit history that GitHub keeps for the description
+(userContentEdits): the edit writes the base commit into a comment beside the
+box. Renovate replaces the description on its next run, but the revision stays in
+the history, whether or not Renovate pushed a new head.
+
+Exit status: 0 when every pull request got a decision, 1 when a read, a clearing,
+a rebase request or the enqueue failed for one, or the run ran out of time. A
+pull request GitHub refuses to enqueue for a reason in its own state (not
+mergeable, conflicts, review required, already queued) is a decision; a missing
+permission, a rate limit, a bad credential, a server or transport error and any
+message not in that list are failures.
 """
 
 from __future__ import annotations
@@ -55,7 +93,8 @@ import re
 import subprocess
 import sys
 import time
-from typing import Any, NoReturn
+from collections.abc import Callable
+from typing import Any, NamedTuple, NoReturn
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 WORKFLOW = ROOT / ".github/workflows/auto-merge-deps.yml"
@@ -141,6 +180,76 @@ mutation($id: ID!, $oid: GitObjectID!) {
 }
 """
 
+# The label that makes Renovate leave a pull request alone (stopUpdatingLabel, its default).
+STOP_LABEL = "stop-updating"
+# prCheckboxRe of Renovate's lib/modules/platform/pr-body.ts: Renovate takes the first match in the
+# whole description, and only "[x]" is a request.
+REBASE_BOX = re.compile(r"- \[[\sx]\] <!-- rebase-check -->")
+REBASE_TICKED = "- [x] <!-- rebase-check -->"
+REBASE_MARK = "<!-- central-queue rebase-base:{} -->"
+# The lines that Renovate itself writes, from pr/body/config-description.ts and controls.ts.
+OWN_HEADING = re.compile(r"^### Configuration\r?$", re.MULTILINE)
+OWN_AUTOMERGE = re.compile(r"^(?:🚦|:vertical_traffic_light:) \*\*Automerge\*\*: (.*)$", re.MULTILINE)
+OWN_BOX = re.compile(r"^ ?(?P<box>- \[(?P<state>[ x])\] <!-- rebase-check -->(?:<!-- central-queue rebase-base:[0-9a-f]{40} -->)?)"
+                     r"If you want to rebase/retry this PR, check this box\r?$", re.MULTILINE)
+RENOVATE_EMAIL = re.compile(r"\d+\+renovate\[bot\]@users\.noreply\.github\.com")
+GITHUB_EMAIL = "noreply@github.com"  # the committer of a commit made through the API
+# Both limits bound the runs that a pull request with a fault of its own costs.
+REBASE_HEAD_AGE = datetime.timedelta(hours=24)
+REBASE_INTERVAL = datetime.timedelta(days=7)
+# A repaired base branch can make many pull requests due at once; each request starts a whole CI run.
+REBASES_PER_RUN = 4
+# How many commits of the base branch are searched for a finished run of a check.
+BASE_COMMITS = 5
+PULL_REQUEST_EVENTS = {"pull_request", "pull_request_target"}
+# Every other state counts as "unfinished", a cancelled or stale run too: it says nothing about the commit.
+RESULTS = {"SUCCESS": "green", "NEUTRAL": "green", "SKIPPED": "skipped", "FAILURE": "red", "ERROR": "red",
+           "TIMED_OUT": "red", "STARTUP_FAILURE": "red", "ACTION_REQUIRED": "red"}
+# From weak to strong, for several results of one check on one commit.
+STRENGTH = ("skipped", "unfinished", "green", "red")
+
+REBASE_QUERY = """
+query($owner: String!, $repo: String!, $number: Int!, $oid: String!, $endCursor: String) {
+  repository(owner: $owner, name: $repo) { pullRequest(number: $number) {
+    state isDraft isInMergeQueue headRefOid body
+    labels(first: 100) { nodes { name } }
+    baseRef { target { oid } compare(headRef: $oid) { behindBy } }
+    all: commits(first: 100) { totalCount nodes { commit {
+      committedDate author { email } committer { email } } } }
+    head: commits(last: 1) { nodes { commit { statusCheckRollup {
+      contexts(first: 100, after: $endCursor) { pageInfo { hasNextPage endCursor } nodes {
+        ... on CheckRun { name conclusion completedAt isRequired(pullRequestNumber: $number) }
+        ... on StatusContext { context state createdAt isRequired(pullRequestNumber: $number) } } } } } } }
+  } }
+}
+"""
+
+BASE_QUERY = """
+query($owner: String!, $repo: String!, $oid: GitObjectID!, $endCursor: String) {
+  repository(owner: $owner, name: $repo) { object(oid: $oid) { ... on Commit {
+    parents(first: 1) { nodes { oid } }
+    statusCheckRollup { contexts(first: 100, after: $endCursor) { pageInfo { hasNextPage endCursor } nodes {
+      __typename
+      ... on CheckRun { name conclusion completedAt checkSuite { workflowRun { event workflow { databaseId } } } }
+      ... on StatusContext { context state createdAt } } } }
+  } } }
+}
+"""
+
+HISTORY_QUERY = """
+query($owner: String!, $repo: String!, $number: Int!, $endCursor: String) {
+  repository(owner: $owner, name: $repo) { pullRequest(number: $number) {
+    userContentEdits(first: 50, after: $endCursor) { pageInfo { hasNextPage endCursor } nodes { editedAt diff } }
+  } }
+}
+"""
+
+REBASE_MUTATION = """
+mutation($id: ID!, $body: String!) {
+  updatePullRequest(input: {pullRequestId: $id, body: $body}) { pullRequest { body } }
+}
+"""
+
 
 class OutOfTime(Exception):
     """The run's deadline is too near to start another call."""
@@ -210,13 +319,14 @@ def run(command: list[str], stdin: str | None = None) -> str:
     return result.stdout
 
 
-def graphql(query: str, fields: dict[str, object], paginate: bool = False) -> Any:
+def graphql(query: str, fields: dict[str, object], paginate: bool = False, stdin: str | None = None) -> Any:
+    """A field "@-" takes its value from stdin; -F reads it, -f would send the two characters."""
     command = ["gh", "api", "graphql"] + (["--paginate", "--slurp"] if paginate else [])
     for key, value in fields.items():
-        command += ["-F" if isinstance(value, int) else "-f", f"{key}={value}"]
+        command += ["-F" if isinstance(value, int) or value == "@-" else "-f", f"{key}={value}"]
     command += ["-f", f"query={query}"]
     try:
-        body = json.loads(run(command))
+        body = json.loads(run(command, stdin))
     except json.JSONDecodeError as error:
         raise Unreadable(f"graphql answered no JSON: {error}") from error
     answers = body if paginate else [body]
@@ -261,15 +371,26 @@ class Programs:
                 self.checks_query, self.checks_select, self.hold_select):
             raise Unreadable(f"{WORKFLOW.name} no longer carries CHECKS_QUERY, CHECKS_SELECT and HOLD_SELECT")
         self.repositories: dict[tuple[str, str], str | Unreadable | None] = {}
+        self.base_commits: dict[tuple[str, str, str], tuple[dict[str, tuple[str, str]], str | None]] = {}
+
+    def base_commit(self, owner: str, repo: str, oid: str) -> tuple[dict[str, tuple[str, str]], str | None]:
+        """(the results of the checks, the first parent) of a base commit, read at most once per run."""
+        key = (owner, repo, oid)
+        if key not in self.base_commits:
+            pages = read_with_retries(BASE_QUERY, {"owner": owner, "repo": repo, "oid": oid}, paginate=True)
+            commits = [page["data"]["repository"]["object"] for page in pages]
+            parents = commits[0]["parents"]["nodes"]
+            self.base_commits[key] = commit_results(commits), parents[0]["oid"] if parents else None
+        return self.base_commits[key]
 
     def repository_skip(self, owner: str, repo: str) -> str | None:
         """Why this repository's pull requests are not this job's business, read at most once per run,
-        when the first of them is otherwise ready.
+        when the first of them is otherwise ready or due for a rebase request.
 
         The job acts only where auto-merge-deps.yml is the active path: some workflow of the default
         branch calls it, and none calls dependency-merge-controller, whose prepare phase approves
-        as github-actions too and which enqueues itself. A failed read is an error for each ready pull
-        request of the repository.
+        as github-actions too and which enqueues itself. A failed read is an error for each such
+        pull request of the repository.
         """
         key = (owner, repo)
         if key not in self.repositories:
@@ -520,13 +641,20 @@ def skip_for_state(pr: dict) -> str | None:
     return None
 
 
-def skip_for_reviews(pr: dict) -> str | None:
+def changes_requested(pr: dict) -> str | None:
     if pr["reviewDecision"] == "CHANGES_REQUESTED":
         return "changes requested"
     asking = [r["author"]["login"] for r in pr["latestReviews"]["nodes"]
               if r["state"] == "CHANGES_REQUESTED" and r.get("author")]
     if asking:
         return "changes requested by " + ", ".join(asking)
+    return None
+
+
+def skip_for_reviews(pr: dict) -> str | None:
+    asked = changes_requested(pr)
+    if asked:
+        return asked
     head = pr["headRefOid"]
     approvals = [r for r in pr["reviews"]["nodes"]
                  if (r["author"] or {}).get("login", "").removesuffix("[bot]") == APPROVER
@@ -536,41 +664,42 @@ def skip_for_reviews(pr: dict) -> str | None:
     return None
 
 
-def check_verdict(programs: Programs, owner: str, repo: str, number: int, head: str) -> tuple[str | None, str]:
-    """(the reason to skip, "") or (None, the summary of the green checks)."""
+def check_verdict(programs: Programs, owner: str, repo: str, number: int, head: str) -> tuple[str | None, str, list[str]]:
+    """(the reason to skip, "", the failed checks) or (None, the summary of the green checks, [])."""
     pages = read_with_retries(programs.checks_query, {"owner": owner, "repo": repo, "number": number}, paginate=True)
     checked = checked_commit(pages)
     if checked != head:
-        return f"the checks describe {(checked or 'no commit')[:7]}, not the head {head[:7]}", ""
+        return f"the checks describe {(checked or 'no commit')[:7]}, not the head {head[:7]}", "", []
     stability = stability_state(pages)
     if stability not in (None, "SUCCESS"):
-        return f"{STABILITY_STATUS} is {stability.lower()}", ""
+        return f"{STABILITY_STATUS} is {stability.lower()}", "", []
     summary = jq(programs.checks_select, pages)
     if summary["failed"]:
-        return "failed: " + ", ".join(summary["failed"]), ""
+        return "failed: " + ", ".join(summary["failed"]), "", summary["failed"]
     if summary["cancelled"]:
-        return "cancelled without a replacement: " + ", ".join(summary["cancelled"]), ""
+        return "cancelled without a replacement: " + ", ".join(summary["cancelled"]), "", []
     if summary["total"] == 0:  # the job's own check run is not counted in total
-        return "no checks reported yet", ""
+        return "no checks reported yet", "", []
     if summary["pending"]:
-        return f"{len(summary['pending'])} check(s) pending", ""
+        return f"{len(summary['pending'])} check(s) pending", "", []
     if not auto_merge_check_passed(pages):
-        return f"no successful {AUTO_MERGE_CHECK} check run on {head[:7]}", ""
+        return f"no successful {AUTO_MERGE_CHECK} check run on {head[:7]}", "", []
     return None, f"{summary['total']} checks green, " + (
-        f"{STABILITY_STATUS} passed" if stability else f"no {STABILITY_STATUS} status")
+        f"{STABILITY_STATUS} passed" if stability else f"no {STABILITY_STATUS} status"), []
 
 
 def judge(programs: Programs, owner: str, repo: str, number: int, pr: dict) -> tuple[str, str, Any]:
     """The eligibility decision for one read of a pull request, used for the first read and again
-    for the read just before the enqueue. Returns ("skip", reason, None), or ("ready", the
-    summary of the green checks, the hold-label state)."""
+    for the read just before the enqueue. Returns ("ready", the summary of the green checks, the
+    hold-label state) or ("skip", reason, detail): the hold-label state of a held pull request,
+    {"failed": names} after a failed check and None otherwise."""
     reason = skip_for_state(pr)
     if reason:
         return "skip", reason, None
 
     state = jq(programs.hold_select, {"labels": pr["labels"]["nodes"], "autoMergeRequest": pr["autoMergeRequest"]})
     if state["hold"]:
-        return "skip", "hold label " + ", ".join(state["hold"]), None
+        return "skip", "hold label " + ", ".join(state["hold"]), state
 
     reason = skip_for_reviews(pr)
     if reason:
@@ -579,9 +708,9 @@ def judge(programs: Programs, owner: str, repo: str, number: int, pr: dict) -> t
     if removal:
         return "skip", removal, None
 
-    reason, green = check_verdict(programs, owner, repo, number, pr["headRefOid"])
+    reason, green, failed = check_verdict(programs, owner, repo, number, pr["headRefOid"])
     if reason:
-        return "skip", reason, None
+        return "skip", reason, {"failed": failed} if failed else None
     return "ready", green, state
 
 
@@ -651,14 +780,260 @@ def after_enqueue(answer: Any, owner: str, repo: str, number: int, head: str, gr
     return read_back(owner, repo, number, head, green)
 
 
-def evaluate(programs: Programs, owner: str, repo: str, number: int, dry_run: bool) -> tuple[str, str]:
-    """Return (decision, reason). Decisions: enqueue, would enqueue, skip, error."""
+def base_run(context: dict) -> tuple[tuple[str, Any], str | None, str] | None:
+    """((check, workflow), state, end) of a check run or status, None for a run for a pull request."""
+    if context["__typename"] != "CheckRun":
+        return (context["context"], None), context["state"], context["createdAt"]
+    workflow_run = (context["checkSuite"] or {}).get("workflowRun") or {}
+    if workflow_run.get("event") in PULL_REQUEST_EVENTS:
+        return None
+    key = context["name"], (workflow_run.get("workflow") or {}).get("databaseId")
+    return key, context["conclusion"], context["completedAt"] or ""
+
+
+def commit_results(commits: list[dict]) -> dict[str, tuple[str, str]]:
+    """(result, end) of each check with a run on a base commit, from its pages; the result is one of STRENGTH.
+
+    The newest finished run of a workflow decides; an unfinished or skipped one decides only when no
+    other finished, since a push of the merge queue skips jobs that the merge_group run already did.
+    When two workflows have a check of the same name, the stronger result decides, and of two equal
+    ones the older. A run for a pull request is none of the branch."""
+    newest: dict[tuple[str, Any], tuple[int, str, str]] = {}
+    for commit in commits:
+        for context in ((commit.get("statusCheckRollup") or {}).get("contexts") or {}).get("nodes") or []:
+            found = base_run(context)
+            if found:
+                key, state, finished = found
+                result = RESULTS.get(state, "unfinished")
+                rank = min(STRENGTH.index(result), 2)  # finished runs rank alike, so the newest one wins
+                newest[key] = max(newest.get(key, (-1, "", "")), (rank, finished, result))
+    results: dict[str, tuple[str, str]] = {}
+    for (name, _), (_, finished, result) in sorted(newest.items(), key=lambda item: item[1][1]):
+        if name not in results or STRENGTH.index(result) > STRENGTH.index(results[name][0]):
+            results[name] = result, finished
+    return results
+
+
+def base_objection(results: dict[str, tuple[str, str]], names: set[str], failed: dict[str, str], where: str) -> str | None:
+    """The first result on one base commit that speaks against a rebase. A green run proves a repair only
+    when it finished after the failure on the pull request; the result of an audit changes with the
+    advisories. An unknown end counts as not newer."""
+    for name in sorted(names & results.keys()):
+        result, finished = results[name]
+        if result == "red":
+            return f"{name} is red on {where}"
+        if result == "green" and name in failed and not (
+                finished and failed[name] and utc(finished) > utc(failed[name])):
+            return f"the green run of {name} on {where} is not newer than the failure"
+    return None
+
+
+def base_not_green(programs: Programs, owner: str, repo: str, branch: str, oid: str, required: set[str],
+                   failed: dict[str, str]) -> str | None:
+    """Why the base branch does not promise a green run: the newest finished run of a check that was
+    not skipped is red, the green run of a failed check is not newer than its failure (failed: check to
+    end), or a check has no finished run on the newest commits, or only skipped ones beside an
+    unfinished one. A failed check that is not required and has no run there at all does not count,
+    unless nothing else is known."""
+    missing, skipped, unfinished, green = required | failed.keys(), set(), set(), False
+    commit: str | None = oid
+    for _ in range(BASE_COMMITS):
+        results, parent = programs.base_commit(owner, repo, commit)
+        objection = base_objection(results, missing, failed, f"{branch} {commit[:7]}")
+        if objection:
+            return objection
+        by_result = {result: {name for name in missing & results.keys() if results[name][0] == result} for result in STRENGTH}
+        known = by_result["green"]
+        green = green or bool(known)
+        skipped |= by_result["skipped"]
+        unfinished |= by_result["unfinished"]
+        missing -= known
+        commit = parent
+        if not missing or not commit:
+            break
+    unknown = missing - (skipped - unfinished)
+    if green or skipped:
+        unknown &= required | unfinished
+    if unknown:
+        return f"no finished run of {', '.join(sorted(unknown))} on the last commits of {branch}"
+    return None
+
+
+def own_controls(body: str) -> tuple[re.Match | None, bool]:
+    """(Renovate's rebase box, whether Renovate says that it does not merge the pull request).
+
+    A description also holds release notes, which are text of the dependency. Renovate writes its
+    section Configuration and the box after them, so only that end of the text is read, and anything
+    but exactly one box in the whole description and one Automerge line in the section counts as no
+    answer. A </details> behind the heading means that the heading stands in the release notes."""
+    headings = list(OWN_HEADING.finditer(body))
+    if not headings or len(REBASE_BOX.findall(body)) != 1:
+        return None, False
+    start = headings[-1].end()
+    box = OWN_BOX.search(body, start)
+    if not box or "</details>" in body[start:]:
+        return None, False
+    automerge = OWN_AUTOMERGE.findall(body[start:box.start()])
+    return box, len(automerge) == 1 and automerge[0].startswith("Disabled ")
+
+
+def only_renovates_commits(facts: dict) -> bool:
+    """Whether all commits were read and each has Renovate as author, and Renovate or GitHub as committer."""
+    commits = [node["commit"] for node in facts["all"]["nodes"]]
+    emails = [((c["author"] or {}).get("email") or "", (c["committer"] or {}).get("email") or "") for c in commits]
+    return len(commits) == facts["all"]["totalCount"] and all(
+        RENOVATE_EMAIL.fullmatch(author) and (committer == GITHUB_EMAIL or RENOVATE_EMAIL.fullmatch(committer))
+        for author, committer in emails)
+
+
+def rebase_blocked(facts: dict, held: bool, branch: str) -> str | None:
+    """Why Renovate must not be asked now, from one read of the pull request."""
+    if facts["state"] != "OPEN" or facts["isDraft"] or facts["isInMergeQueue"]:
+        return "it is no longer open, or it is a draft or queued"
+    if any(label["name"] == STOP_LABEL for label in facts["labels"]["nodes"]):
+        return f"label {STOP_LABEL}"
+    box, never_merges = own_controls(facts["body"] or "")
+    if held and not never_merges:
+        return "Renovate may merge it although it is held"
+    if not only_renovates_commits(facts):
+        return "it has a commit that is not Renovate's"
+    if not facts["baseRef"]:
+        return f"the base branch {branch} is gone"
+    if not facts["baseRef"]["compare"]["behindBy"]:
+        return f"the head contains {branch} {facts['baseRef']['target']['oid'][:7]}"
+    if datetime.datetime.now(datetime.timezone.utc) - utc(facts["all"]["nodes"][-1]["commit"]["committedDate"]) < REBASE_HEAD_AGE:
+        return f"the head is younger than {REBASE_HEAD_AGE // datetime.timedelta(hours=1)} hours"
+    if not box:
+        return "the description has no single rebase box of Renovate"
+    if box["state"] == "x":
+        return "the box is ticked and Renovate has not acted yet"
+    return None
+
+
+def requested_before(owner: str, repo: str, number: int, base: str) -> str | None:
+    """The earlier request that stands against a new one, read from the revisions of the description.
+    Each revision carries the whole text (measured 2026-12-30: the diff field holds it), so a ticked
+    box and the base commit written beside it stay readable after Renovate replaced the text. The whole
+    text is searched: words of a release note can only stop a request here, never cause one."""
+    pages = read_with_retries(HISTORY_QUERY, {"owner": owner, "repo": repo, "number": number}, paginate=True)
+    edits = [edit for page in pages
+             for edit in page["data"]["repository"]["pullRequest"]["userContentEdits"]["nodes"]]
+    if any(edit["diff"] is None for edit in edits):
+        return "a revision of its description was deleted, so earlier requests are unknown"
+    for edit in edits:
+        if REBASE_MARK.format(base) in edit["diff"]:
+            return f"a rebase for {base[:7]} was requested on {edit['editedAt']}"
+    ticked = [edit["editedAt"] for edit in edits if REBASE_TICKED in edit["diff"]]
+    if ticked:
+        latest = max(ticked, key=utc)
+        if datetime.datetime.now(datetime.timezone.utc) - utc(latest) < REBASE_INTERVAL:
+            return f"a rebase was requested on {latest}, at most once per {REBASE_INTERVAL.days} days"
+    return None
+
+
+def read_rebase_facts(owner: str, repo: str, number: int, head: str) -> tuple[dict, set[str], dict[str, str]]:
+    """The pull request as the rebase decision needs it, the names of its required checks, and the end
+    of the latest failed run of each check that failed on its head."""
+    pages = read_with_retries(REBASE_QUERY, {"owner": owner, "repo": repo, "number": number, "oid": head}, paginate=True)
+    pulls = [page["data"]["repository"]["pullRequest"] for page in pages]
+    contexts = [context for pull in pulls for node in pull["head"]["nodes"]
+                for context in ((node["commit"]["statusCheckRollup"] or {}).get("contexts") or {}).get("nodes") or []]
+    required, failures = set(), {}
+    for context in contexts:
+        name = context.get("name") or context.get("context")
+        if context.get("isRequired"):
+            required.add(name)
+        if RESULTS.get(context.get("conclusion") or context.get("state")) == "red":
+            failures[name] = max(failures.get(name, ""), context.get("completedAt") or context.get("createdAt") or "")
+    return pulls[0], required, failures
+
+
+class RebaseDue(NamedTuple):
+    """A pull request that passed every condition for a rebase request on the first read."""
+    owner: str
+    repo: str
+    number: int
+    id: str
+    head: str
+    branch: str
+    base: str
+    head_date: str
+    reason: str
+    line: str
+
+    @property
+    def name(self) -> str:
+        return f"{self.owner}/{self.repo}#{self.number}"
+
+
+def not_requested(reason: str, why: str) -> tuple[str, str]:
+    return "skip", f"{reason}; no rebase requested: {why}"
+
+
+def consider_rebase(programs: Programs, owner: str, repo: str, number: int, pr: dict, reason: str,
+                    detail: dict) -> tuple[str, str] | RebaseDue:
+    """Whether Renovate is to rebase a skipped pull request whose failure the base branch may have
+    caused, or why not. A held one counts too: the hold keeps it from merging, not from being up to date, and
+    the person who decides about it needs a result that is about the update."""
+    held, failed, head, branch = bool(detail.get("hold")), detail.get("failed"), pr["headRefOid"], pr["baseRefName"]
+    if held:
+        failure, _, failed = check_verdict(programs, owner, repo, number, head)
+        if not failed:
+            return "skip", reason
+        reason = f"{reason}, {failure}"
+
+    asked = changes_requested(pr)
+    if asked:
+        return not_requested(reason, asked)
+    facts, required, failures = read_rebase_facts(owner, repo, number, head)
+    blocked = rebase_blocked(facts, held, branch)
+    if blocked:
+        return not_requested(reason, blocked)
+    base = facts["baseRef"]["target"]["oid"]
+    blocked = (requested_before(owner, repo, number, base)
+               or base_not_green(programs, owner, repo, branch, base, required, {name: failures.get(name, "") for name in failed})
+               or programs.repository_skip(owner, repo))
+    if blocked:
+        return not_requested(reason, blocked)
+    line = f"{reason}; behind {branch} {base[:7]} by {facts['baseRef']['compare']['behindBy']} commit(s), and {branch} is green"
+    return RebaseDue(owner, repo, number, pr["id"], head, branch, base,
+                     facts["all"]["nodes"][-1]["commit"]["committedDate"], reason, line)
+
+
+def request_rebase(programs: Programs, due: RebaseDue) -> tuple[str, str]:
+    """Tick the box. Time passed since the first read, and the description is written as a whole, so
+    the labels, the reviews and the description are read again right before."""
+    pr = read_pull_request(due.owner, due.repo, due.number)
+    if not pr:
+        return not_requested(due.reason, "the pull request is gone")
+    asked = changes_requested(pr)
+    if asked:
+        return not_requested(due.reason, asked)
+    held = bool(jq(programs.hold_select, {"labels": pr["labels"]["nodes"], "autoMergeRequest": pr["autoMergeRequest"]})["hold"])
+    facts, _, _ = read_rebase_facts(due.owner, due.repo, due.number, due.head)
+    blocked = rebase_blocked(facts, held, due.branch)
+    if blocked:
+        return not_requested(due.reason, blocked)
+    if facts["headRefOid"] != due.head or facts["baseRef"]["target"]["oid"] != due.base:
+        return not_requested(due.reason, "the head or the base moved while it was checked")
+    box, _ = own_controls(facts["body"])
+    body = facts["body"][:box.start("box")] + REBASE_TICKED + REBASE_MARK.format(due.base) + facts["body"][box.end("box"):]
+    answer = graphql(REBASE_MUTATION, {"id": due.id, "body": "@-"}, stdin=body)
+    box, _ = own_controls(answer["data"]["updatePullRequest"]["pullRequest"]["body"] or "")
+    if not box or box["state"] != "x":
+        return "error", "the rebase box is not ticked after the edit"
+    return "request rebase", due.line
+
+
+def evaluate(programs: Programs, owner: str, repo: str, number: int, dry_run: bool) -> tuple[str, str] | RebaseDue:
+    """Return (decision, reason), or a RebaseDue, which request_rebases decides after the loop over
+    the pull requests. Decisions here: enqueue, would enqueue, skip, error."""
     pr = read_pull_request(owner, repo, number)
     if not pr:
         return "skip", "the pull request is gone"
     verdict, green, state = judge(programs, owner, repo, number, pr)
     if verdict == "skip":
-        return "skip", green
+        return consider_rebase(programs, owner, repo, number, pr, green, state) if state else ("skip", green)
     # One call per workflow file, so only for a pull request that is otherwise ready; before anything
     # is cleared or enqueued.
     why_not_here = programs.repository_skip(owner, repo)
@@ -697,18 +1072,48 @@ def rotated(found: list[dict]) -> tuple[list[dict], int, str]:
     return ordered[start:] + ordered[:start], start, run_number
 
 
-def decide(programs: Programs, node: dict, dry_run: bool) -> tuple[str, str]:
-    if not node["isMergeQueueEnabled"]:
-        return "skip", f"base branch {node['baseRefName']} has no merge queue"
-    owner, repo = node["repository"]["nameWithOwner"].split("/", 1)
+def guarded(action: Callable[..., Any], *args: Any) -> Any:
+    """What the action returns, or an error decision; only the deadline ends the run."""
     try:
-        return evaluate(programs, owner, repo, node["number"], dry_run)
+        return action(*args)
     except OutOfTime:
         raise
     except Unreadable as error:
         return "error", f"unreadable: {error}"
     except Exception as error:  # noqa: BLE001 - one pull request must not end the run for the rest
         return "error", f"unexpected {type(error).__name__}: {error}"
+
+
+def decide(programs: Programs, node: dict, dry_run: bool) -> tuple[str, str] | RebaseDue:
+    if not node["isMergeQueueEnabled"]:
+        return "skip", f"base branch {node['baseRefName']} has no merge queue"
+    owner, repo = node["repository"]["nameWithOwner"].split("/", 1)
+    return guarded(evaluate, programs, owner, repo, node["number"], dry_run)
+
+
+def report(counts: dict[str, int], name: str, decision: str, reason: str) -> None:
+    counts[decision] = counts.get(decision, 0) + 1
+    print(f"{'::warning::' if decision == 'error' else ''}{name}: {decision} - {reason}")
+
+
+def request_rebases(programs: Programs, due: list[RebaseDue], counts: dict[str, int], dry_run: bool) -> int:
+    """Ask for REBASES_PER_RUN rebases at most, the oldest head first; how many the deadline cut off.
+    A pull request that the second read rules out (it changed, or its base moved) takes no place. Any
+    error does, a failed second read included: after a failed edit the box can be ticked although the
+    answer was lost."""
+    ordered = sorted(due, key=lambda d: (utc(d.head_date), d.name))
+    places = REBASES_PER_RUN
+    for index, item in enumerate(ordered):
+        if not places:
+            report(counts, item.name, "waits for a later run", item.line)
+            continue
+        try:
+            decision, reason = ("would request rebase", item.line) if dry_run else guarded(request_rebase, programs, item)
+        except OutOfTime:
+            return len(ordered) - index
+        places -= decision != "skip"
+        report(counts, item.name, decision, reason)
+    return 0
 
 
 def finish(counts: dict[str, int], unfinished: int, max_minutes: float) -> int:
@@ -737,20 +1142,25 @@ def main(argv: list[str]) -> int:
         return 1
     print(f"{len(found)} open Renovate pull request(s) in {args.org}" + (" (dry run)" if args.dry_run else ""))
 
-    # A deadline cut drops the tail of the order, so the start moves with every run.
+    # A deadline cut drops the tail of this order, so the start moves with every run; the rebase
+    # requests come after the loop and are cut first.
     ordered, start, run_number = rotated(found)
     print(f"Starting at index {start} of {len(ordered)}" + (f" (run {run_number})" if run_number else ""))
 
     counts: dict[str, int] = {}
+    due: list[RebaseDue] = []
     unfinished = 0
     for index, node in enumerate(ordered):
         try:
-            decision, reason = decide(programs, node, args.dry_run)
+            outcome = decide(programs, node, args.dry_run)
         except OutOfTime:
             unfinished = len(ordered) - index
             break
-        counts[decision] = counts.get(decision, 0) + 1
-        print(f"{'::warning::' if decision == 'error' else ''}{node['repository']['nameWithOwner']}#{node['number']}: {decision} - {reason}")
+        if isinstance(outcome, RebaseDue):
+            due.append(outcome)
+        else:
+            report(counts, f"{node['repository']['nameWithOwner']}#{node['number']}", *outcome)
+    unfinished += request_rebases(programs, due, counts, args.dry_run)
     return finish(counts, unfinished, args.max_minutes)
 
 
