@@ -52,9 +52,23 @@ template is detected and reconciled by dedicated tooling:
   request, waits up to 50 minutes for its checks and for the approval of the
   consumer's `auto-merge-deps.yml`, and merges it (on a merge-queue branch:
   enqueues it). `auto-merge-deps.yml` only approves sync pull requests of the
-  app; it never merges them. It runs as
-  the netresearch-project-bot app, which needs Contents, Pull requests and
+  app; it never merges them. `template-sync.yml` runs as the
+  netresearch-project-bot app, which needs Contents, Pull requests and
   Workflows write.
+- **Failed checks on a sync pull request of the app** (branch
+  `sync/template-<template>`; a run never touches one that
+  `scripts/sync-template.sh` opened): it stays open. When a later
+  `template-sync.yml` run finds that it still carries the same change and that
+  the consumer's default branch has commits the sync branch lacks, the run
+  closes it and opens a new one on the current default branch, because GitHub
+  does not repeat the checks when that branch is repaired. The run leaves it
+  open when a person may have stopped it: a draft, a hold label, a request for
+  changes, a dismissed review, a removal from the merge queue or a commit by
+  somebody else. After a change of the template, only the hold label and the
+  foreign commit still protect it. So to stop a sync pull request, set
+  `deps-no-automerge`. When a reusable workflow of another repository caused the
+  failure and the consumer's default branch has no newer commit, re-run all jobs
+  by hand after the repair.
 - **Scope:** templates carry only what every consumer of that template needs.
   Dependency updates come from Renovate; the templates ship no
   `dependabot.yml`. A consumer that needs a file to differ from its template
