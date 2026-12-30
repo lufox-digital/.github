@@ -10,9 +10,12 @@ what changed there (git status), refuses any change outside .github/, and:
 
   1. reads the branch sync/template-<template>. When a commit on it was not
      made by the sync bot, it stops and changes nothing. When the branch and
-     its open pull request already carry this change, it stops too. When an
-     open sync pull request carries a hold label, it stops and exits non-zero,
-     because the pull request that replaces it would carry no label,
+     its open pull request already carry this change, it goes to step 5,
+     unless failed checks are all that keeps the pull request open and the
+     branch is behind the default branch: then it goes on with step 2, because
+     GitHub does not run the checks again for a repaired default branch. When
+     an open sync pull request carries a hold label, it stops and exits
+     non-zero, because the pull request that replaces it would carry no label,
   2. otherwise closes the open sync pull request, deletes the branch, and
      creates it again at the head of the default branch,
   3. commits the changed files to it with the GraphQL createCommitOnBranch
@@ -23,9 +26,8 @@ what changed there (git status), refuses any change outside .github/, and:
      merge queue adds it to the queue. auto-merge-deps.yml only approves a
      sync pull request and never merges it; its gate gives up after 15
      minutes, and the checks of many pull requests opened at once wait longer
-     than that for runners. When the open sync pull
-     request already carries the change, the script goes straight to step 5,
-     so a later run lands a pull request an earlier run left open.
+     than that for runners. A later run lands a pull request an earlier run
+     left open.
 
 The script exits non-zero when the pull request does not land: a check
 failed, a review asks for changes, a deps-no-automerge or deps-major label
@@ -68,7 +70,7 @@ POLL_SECONDS = float(os.environ.get("SYNC_POLL_SECONDS", "30"))
 STATE_QUERY = (
     "query($owner: String!, $name: String!, $number: Int!) {"
     " repository(owner: $owner, name: $name) { pullRequest(number: $number) {"
-    " state headRefOid isInMergeQueue reviewDecision autoMergeRequest { enabledAt }"
+    " state isDraft headRefOid isInMergeQueue reviewDecision autoMergeRequest { enabledAt }"
     " latestReviews(first: 20) { nodes { state commit { oid } } }"
     " labels(first: 50) { nodes { name } }"
     # totalCount counts every timeline item whatever itemTypes says;
@@ -224,9 +226,16 @@ def main(argv: list[str]) -> int:
     print(f"[{repo}] {len(paths)} file(s) differ from templates/{template}:")
     for p in paths:
         print(f"  {p}")
+    reason = "Superseded by a newer template sync."
     if exists and branch_head and branch_files == wanted_files(changes) and prs:
-        print(f"[{repo}] {prs[0]['url']} already carries this change")
-        return 0 if dry_run else land(repo, prs[0]["number"], prs[0]["url"], branch_head)
+        url = prs[0]["url"]
+        print(f"[{repo}] {url} already carries this change")
+        if not (cmp["behind_by"] and only_checks_failed(repo, prs[0]["number"], branch_head)):
+            return 0 if dry_run else land(repo, prs[0]["number"], url, branch_head)
+        print(f"[{repo}] {'would replace' if dry_run else 'replacing'} {url}: its checks failed "
+              f"and {branch} is behind {base}")
+        reason = (f"The checks failed and this branch is behind {base}. A new pull request "
+                  f"runs them on the current {base}.")
     for p in prs:
         held = HOLD_LABELS & {label["name"] for label in p.get("labels", [])}
         if held:
@@ -239,7 +248,7 @@ def main(argv: list[str]) -> int:
         return 0
 
     if exists:
-        retire(repo, branch, prs, "Superseded by a newer template sync.")
+        retire(repo, branch, prs, reason)
     gh("api", "-X", "POST", f"repos/{repo}/git/refs",
        "-f", f"ref=refs/heads/{branch}", "-f", f"sha={base_sha}")
 
@@ -269,6 +278,37 @@ def pr_state(repo: str, number: int) -> dict:
                    )["repository"]["pullRequest"]
 
 
+def rollup_of(state: dict) -> str | None:
+    """Return the combined state of the checks on the head commit."""
+    nodes = state["commits"]["nodes"]
+    return (nodes[0]["commit"]["statusCheckRollup"] or {}).get("state") if nodes else None
+
+
+def only_checks_failed(repo: str, number: int, head: str) -> bool:
+    """Return whether failed checks of <head> are all that keeps the pull request open.
+
+    A draft, a hold label, a request for changes, a dismissed review and a
+    removal from the merge queue can be a person's decision. A new pull request
+    would not carry it and would merge, so each of them keeps the open one.
+    """
+    try:
+        s = pr_state(repo, number)
+    except SystemExit as e:
+        print(f"[{repo}] could not read pull request {number}: {e}", file=sys.stderr)
+        return False
+    if (rollup_of(s) not in ("FAILURE", "ERROR") or s["state"] != "OPEN"
+            or s["headRefOid"] != head or s["isInMergeQueue"]):
+        return False
+    reviews = {s["reviewDecision"], *(r["state"] for r in s["latestReviews"]["nodes"])}
+    if (s["isDraft"] or s["timelineItems"]["filteredCount"]
+            or HOLD_LABELS & {n["name"] for n in s["labels"]["nodes"]}
+            or reviews & {"CHANGES_REQUESTED", "DISMISSED"}):
+        print(f"[{repo}] pull request {number} is not replaced: a person may have stopped it",
+              file=sys.stderr)
+        return False
+    return True
+
+
 def land(repo: str, number: int, url: str, head: str) -> int:
     """Wait for the checks and the approval, then merge or enqueue the pull request.
 
@@ -289,8 +329,7 @@ def land(repo: str, number: int, url: str, head: str) -> int:
             print(f"[{repo}] could not read {url}, retrying: {e}", file=sys.stderr)
             time.sleep(POLL_SECONDS)
             continue
-        nodes = s["commits"]["nodes"]
-        rollup = (nodes[0]["commit"]["statusCheckRollup"] or {}).get("state") if nodes else None
+        rollup = rollup_of(s)
         if s["state"] == "MERGED" or s["isInMergeQueue"]:
             print(f"[{repo}] {url} {'merged' if s['state'] == 'MERGED' else 'is in the merge queue'}")
             return 0

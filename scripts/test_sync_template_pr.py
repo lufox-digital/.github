@@ -47,7 +47,7 @@ FAKE_GH = textwrap.dedent('''\
             if str(n) in fails or "all" in fails:
                 print("HTTP 502", file=sys.stderr)
                 sys.exit(1)
-            s = {"state": "OPEN", "headRefOid": "c0ffee", "isInMergeQueue": False, "reviewDecision": None,
+            s = {"state": "OPEN", "isDraft": False, "headRefOid": "c0ffee", "isInMergeQueue": False, "reviewDecision": None,
                  "autoMergeRequest": None, "checks": "SUCCESS", "labels": [], "dequeued": 0,
                  "approvedOn": "c0ffee", "reviewState": "APPROVED",
                  **states[min(n, len(states) - 1)]}
@@ -185,12 +185,13 @@ class MainTest(Base):
         self.env["GH_COMPARE"] = str(self.compare)
 
     def branch(self, files: list[dict], authors: tuple[str, ...] = (BOT,),
-               prs: tuple[dict, ...] = (OWN_PR,)) -> None:
+               prs: tuple[dict, ...] = (OWN_PR,), behind: int = 0) -> None:
         self.env["GH_BRANCH_EXISTS"] = "1"
         self.env["GH_OPEN_PRS"] = json.dumps(list(prs))
         commits = [{"sha": "c0ffee", "author": {"login": a}, "commit": {"author": {"email": a}}}
                    for a in authors]
-        self.compare.write_text(json.dumps({"commits": commits, "files": files}))
+        self.compare.write_text(json.dumps({"commits": commits, "files": files,
+                                            "behind_by": behind}))
 
     def change_labeler(self) -> list[dict]:
         data = b"a: c\n"
@@ -278,6 +279,13 @@ class MainTest(Base):
         self.assertIn("maintainer", r.stderr)
         self.assertEqual(self.writes(), [])
 
+    def test_a_failed_branch_with_a_human_commit_is_not_replaced(self) -> None:
+        self.branch(self.change_labeler(), authors=(BOT, "maintainer"), behind=2)
+        r = self._run_script(GH_STATES=json.dumps([{"checks": "FAILURE"}]))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("maintainer", r.stderr)
+        self.assertEqual(self.writes(), [])
+
     def test_fork_pr_with_the_same_branch_name_is_ignored(self) -> None:
         self.change_labeler()
         self.branch([{"filename": ".github/other.yml", "status": "added", "sha": "abc"}],
@@ -324,6 +332,90 @@ class MainTest(Base):
                          [["pr", "merge", "https://x/pull/7"]])
         self.assertFalse(any(c["args"][:2] in (["pr", "create"], ["pr", "close"])
                              for c in self.writes()))
+
+    def test_failed_pull_request_behind_the_default_branch_is_replaced(self) -> None:
+        # 2026-12-28: a check was broken on main of four consumers and repaired
+        # there. The next run would have read the old failure again.
+        self.branch(self.change_labeler(), behind=2)
+        for checks in ("FAILURE", "ERROR"):
+            with self.subTest(checks=checks):
+                self.log.unlink(missing_ok=True)
+                r = self._run_script(GH_STATES=json.dumps([{"checks": checks}, {}, {"state": "MERGED"}]))
+                self.assertEqual(r.returncode, 0, r.stderr)
+                writes = [c["args"] for c in self.writes()]
+                self.assertEqual([w[:3] for w in writes[:3]],
+                                 [["pr", "close", "https://x/pull/7"], ["api", "-X", "DELETE"],
+                                  ["api", "-X", "POST"]])
+                self.assertIn("behind main", writes[0][-1])
+                self.assertIn(f"sha={self.env['GH_BASE_SHA']}", writes[2])
+                self.assertEqual([c[2] for c in self.merge_calls()], ["https://x/pull/8"])
+
+    def test_dry_run_reports_the_replacement_and_writes_nothing(self) -> None:
+        self.branch(self.change_labeler(), behind=2)
+        r = self._run_script("--dry-run", GH_STATES=json.dumps([{"checks": "FAILURE"}]))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("would replace https://x/pull/7", r.stdout)
+        self.assertEqual(self.writes(), [])
+
+    def test_failed_pull_request_on_the_current_default_branch_stays(self) -> None:
+        self.branch(self.change_labeler())
+        r = self._run_script(GH_STATES=json.dumps([{"checks": "FAILURE"}]))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("a check failed", r.stderr)
+        self.assertEqual(self.writes(), [])
+
+    def test_a_moved_default_branch_alone_replaces_nothing(self) -> None:
+        self.branch(self.change_labeler(), behind=2)
+        r = self._run_script(GH_STATES=json.dumps([{"checks": "PENDING"}, {}, {"state": "MERGED"}]))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual([c["args"][:3] for c in self.writes()],
+                         [["pr", "merge", "https://x/pull/7"]])
+
+    def test_a_failed_pull_request_a_person_may_have_stopped_is_not_replaced(self) -> None:
+        # The new pull request would not carry that decision and would merge.
+        self.branch(self.change_labeler(), behind=2)
+        for state in (
+            {"isDraft": True},
+            {"labels": ["deps-no-automerge"]},
+            {"reviewDecision": "CHANGES_REQUESTED"},
+            {"reviewState": "CHANGES_REQUESTED"},
+            {"reviewState": "DISMISSED"},
+            {"dequeued": 1},
+        ):
+            with self.subTest(state=state):
+                self.log.unlink(missing_ok=True)
+                r = self._run_script(GH_STATES=json.dumps([{"checks": "FAILURE", **state}]))
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn("not replaced: a person may have stopped it", r.stderr)
+                self.assertEqual(self.writes(), [])
+
+    def test_a_failed_pull_request_that_changed_meanwhile_is_not_replaced(self) -> None:
+        self.branch(self.change_labeler(), behind=2)
+        for state, message in (
+            ({"headRefOid": "pushed-by-someone"}, "moved to pushed-by-someone"),
+            ({"state": "CLOSED"}, "was closed"),
+        ):
+            with self.subTest(state=state):
+                self.log.unlink(missing_ok=True)
+                r = self._run_script(GH_STATES=json.dumps([{"checks": "FAILURE", **state}]))
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn(message, r.stderr)
+                self.assertEqual(self.writes(), [])
+
+    def test_a_queued_pull_request_with_a_failed_check_is_not_replaced(self) -> None:
+        # A check the branch does not require can fail in a pull request that is queued.
+        self.branch(self.change_labeler(), behind=2)
+        r = self._run_script(GH_STATES=json.dumps([{"checks": "FAILURE", "isInMergeQueue": True}]))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("is in the merge queue", r.stdout)
+        self.assertEqual(self.writes(), [])
+
+    def test_an_unreadable_state_replaces_nothing(self) -> None:
+        self.branch(self.change_labeler(), behind=2)
+        r = self._run_script(GH_STATES=json.dumps([{"checks": "FAILURE"}]), GH_STATE_FAILS_AT="0")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("a check failed", r.stderr)
+        self.assertEqual(self.writes(), [])
 
     def test_dry_run_does_not_land_an_open_pull_request(self) -> None:
         self.branch(self.change_labeler())

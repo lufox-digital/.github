@@ -3,7 +3,8 @@
 # templates/<template>/.github/ into the consumer with
 # `scripts/sync-template.sh --apply-to`. Where that changes a file,
 # scripts/sync_template_pr.py commits the change through the API to branch
-# sync/template-<template> and opens a pull request (or reuses the open one).
+# sync/template-<template> and opens a pull request (or reuses the open one,
+# or replaces it when its checks failed and the default branch moved since).
 # The consumer's auto-merge-deps.yml approves it. The sync job then waits up
 # to 50 minutes (the app token lasts an hour) for its checks and that approval
 # and merges it, which on a branch with a merge
