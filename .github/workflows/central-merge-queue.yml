@@ -10,12 +10,22 @@
 # updates stay approved and open. See scripts/central_queue.py for the list of
 # conditions.
 #
+# It also requests the rebase that Renovate leaves out: on a merge-queue branch
+# Renovate rebases a pull request only on a conflict, so one that failed because
+# the base branch was broken stays red after the repair. When the base branch is
+# green again and has commits the head lacks, the script ticks the rebase box in
+# Renovate's description, once per pull request and base commit, not before the
+# head is 24 hours old and at most once in 7 days, for at most four pull requests
+# in one run, the oldest head commit first. The docstring of the script has
+# the other conditions, such as commits of a person and the label stop-updating.
+#
 # Authentication: the org GitHub App behind the org secrets PROJECT_APP_ID and
 # PROJECT_APP_PRIVATE_KEY, the one auto-merge-deps.yml and template-sync.yml
 # use; an enqueue made with GITHUB_TOKEN starts no merge_group run (#450), and
 # GITHUB_TOKEN reaches this repository only. The token covers every repository
 # the installation can see and asks for exactly five permissions: contents and
-# pull-requests write (enqueue and clearing an armed request), workflows write
+# pull-requests write (enqueue, clearing an armed request and the edit of the
+# description that ticks the rebase box), workflows write
 # (a pull request that changes .github/workflows is refused for a token without
 # it) and checks and statuses read (the check list). A failed mint fails the
 # run: without the token the job reads and enqueues nothing.
@@ -33,7 +43,7 @@ on:
   workflow_dispatch:
     inputs:
       dry-run:
-        description: "Print the decision for every pull request and enqueue nothing."
+        description: "Print the decision for every pull request and change nothing."
         required: false
         type: boolean
         default: true

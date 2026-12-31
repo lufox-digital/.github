@@ -146,8 +146,10 @@ labels, so the automation takes both away from a held pull request, whoever crea
   change for it. A `workflow_dispatch` of that workflow is a dry run unless you set `dry-run`
   to false.
 - `scripts/central_queue.py` and `dependency-merge-controller` do not enqueue a held pull
-  request. `scripts/sync_template_pr.py` does not merge one and does not replace it with a newer
-  sync pull request; it closes one only when the repository matches the template.
+  request. `central_queue.py` can ask Renovate to rebase a red one (see "Rebase of red Renovate
+  pull requests"); the label `stop-updating` prevents a new request, but does not withdraw a box
+  that is already ticked. `scripts/sync_template_pr.py` does not merge one and does not replace it
+  with a newer sync pull request; it closes one only when the repository matches the template.
 
 These files read the label names: `.github/workflows/auto-merge-deps.yml` (`central_queue.py`
 takes them from there), `.github/workflows/dependency-merge-controller.yml`, `policy.py` and
@@ -161,9 +163,10 @@ file sets it and no open pull request carries it.
 
 Renovate does not read these labels. The body of its pull request says under "Automerge" whether
 it may merge the update. When it says "Enabled", Renovate can merge or enqueue the pull request
-on its own later run although the hold label is set. It leaves a pull request alone that carries
-the label `stop-updating`, so set both `deps-no-automerge` and `stop-updating` there. Either
-label can be missing in a repository; create a missing one first with
+on its own later run although the hold label is set. Unless the rebase box in the description is
+ticked, it leaves a pull request alone that carries the label `stop-updating`, so set both
+`deps-no-automerge` and `stop-updating` there. Either label can be missing in a repository; create
+a missing one first with
 `gh label create <label> -R <owner>/<repo>`. When it does not say "Enabled", Renovate does
 not merge the pull request and does not need the second label.
 
@@ -225,7 +228,7 @@ reason (the queue's own, after a person requeued it) ends that hold and counts a
 reads the default branch's `.github/workflows` files and skips the repository's pull requests
 when any workflow calls `dependency-merge-controller` (its prepare phase approves as
 github-actions too, and it enqueues itself; each workflow is parsed with yq and a call with `observe-only: true`, as boolean or string, does not count, since observe mode never approves or enqueues, while any other value or an expression does; a workflow file whose parsed `on:` holds only `workflow_call` is a reusable definition and calls nothing, such as this repository's own `dependency-merge-controller.yml`) or when none calls `auto-merge-deps.yml` (read from the parsed `jobs.<job>.uses`, so a quoted key counts and a line in a `run:` block does not); a failed
-read is an error for each of its pull requests that is otherwise ready. The repository decision is made when the first pull request of the repository passes every other condition, before anything is cleared or enqueued, and is cached: a repository without a ready pull request costs no workflow read, and a pull request that is not ready is reported with its own reason. The order of the pull requests is alphabetical, rotated by `GITHUB_RUN_NUMBER` modulo their count (the start index is logged), so a run cut short by its deadline does not always drop the same tail. Known limit: a repository that wraps `dependency-merge-controller` in its own reusable workflow (a file with only `workflow_call`) is not recognised as a controller user; none exists in lufox-digital (code search `dependency-merge-controller org:lufox-digital path:.github/workflows`, 2026-12-19: 6 files, the 4 outside lufox-digital/.github are triggered by `pull_request_target` or `workflow_run`). Before every gh call the script computes the time left to its deadline (`CENTRAL_QUEUE_MAX_MINUTES`), caps the call's timeout at it (90 seconds at most) and stops with the rest counted as unfinished when under 30 seconds are left. The head must also carry a completed, successful
+read is an error for each of its pull requests that is otherwise ready or due for a rebase request. The repository decision is made when the first pull request of the repository passes every other condition for the enqueue or for a rebase request, before anything is changed, and is cached: a repository without such a pull request costs no workflow read, and a pull request that is not ready is reported with its own reason. The order of the pull requests is alphabetical, rotated by `GITHUB_RUN_NUMBER` modulo their count (the start index is logged), so a run cut short by its deadline while it reads them does not always drop the same tail. The rebase requests come after this loop, so such a run makes none, and the pull requests due for one count as unfinished; a dry run needs no call for them and still lists those it found. Known limit: a repository that wraps `dependency-merge-controller` in its own reusable workflow (a file with only `workflow_call`) is not recognised as a controller user; none exists in lufox-digital (code search `dependency-merge-controller org:lufox-digital path:.github/workflows`, 2026-12-19: 6 files, the 4 outside lufox-digital/.github are triggered by `pull_request_target` or `workflow_run`). Before every gh call the script computes the time left to its deadline (`CENTRAL_QUEUE_MAX_MINUTES`), caps the call's timeout at it (90 seconds at most) and stops with the rest counted as unfinished when under 30 seconds are left. The head must also carry a completed, successful
 check run named "… / Auto-merge dependency PRs" (the auto-merge-deps job leaves it on the head
 commit, measured on four open Renovate pull requests on 2026-12-19). This repository's own pull requests count too: its `auto-merge-deps.yml` is a caller when its parsed `on:` key has `pull_request_target` (the self trigger); the check run there is named "Auto-merge dependency PRs" (measured on lufox-digital/.github#659). Right before the enqueue the pull request and its checks are read again and decided again with the same function as the first time (open, draft, queued, labels, reviews, removal, checks); the checks query selects the commit oid and a result that describes another commit than the head is a skip; a different decision is the one that holds and its line says so, and an auto-merge request armed in between or a moved head is a skip. The
 search accepts a count that moved between its pages and fails only at its 1000-result
@@ -237,6 +240,85 @@ state is a skip at the enqueue: a GraphQL error of type UNPROCESSABLE, or an err
 whose message matches a known wording. Every other error fails the run: INTERNAL,
 NOT_FOUND and untyped errors, permission, authentication, rate-limit and transport errors,
 the missing Workflows permission included. Tests: `scripts/test_central_queue.py`.
+
+### Rebase of red Renovate pull requests
+
+Renovate turns `rebaseWhen=auto` into `conflicted` when the base branch has a merge queue
+(`determineRebaseWhenValue` in its `lib/workers/repository/update/branch/reuse.ts`). A pull request
+that failed because the base branch was broken therefore stays red after the repair, and ten of them
+use up `prConcurrentLimit`, which also holds back lock file maintenance. `scripts/central_queue.py`
+closes this gap: for a pull request it skips because of a failed check, and for a held one with a
+failed check, it ticks the rebase box in Renovate's description. The run prints `request rebase`, or
+`would request rebase` in a dry run. When one of these conditions does not hold, the skip line ends
+with `no rebase requested: <reason>`:
+
+- The label `stop-updating` is not set, and every commit has Renovate as author and Renovate or
+  GitHub as committer. On request Renovate rebuilds even a branch that somebody changed, and it obeys
+  the box although `stop-updating` is set.
+- The base branch has commits that the head lacks, and the head commit is older than 24 hours.
+- On the base branch, no check that is required for the pull request and no check that failed on the
+  pull request is red in its newest finished run that was not skipped. A skipped run decides only
+  when the last five commits of the base branch have no other run of the check. Each required check
+  that is reported on the head has a green or skipped run on these commits.
+- On the base branch, the green run of a check that failed on the pull request finished after the
+  latest failed run of that check on the pull request. An older green run proves no repair, because
+  the result of an audit changes with the advisories. A required or failed
+  check that has an unfinished or cancelled run there and no green one stops the request, also when
+  another run of it was skipped. A failed check that is not required and has no run there at all is
+  ignored, unless none of these checks has a green or skipped run there. Runs for a pull request do
+  not count. The failed checks matter where only `dco / DCO` is required.
+- No rebase was requested for this base commit before, and none for another one in the last 7 days.
+  A box that a person ticked counts for the 7 days. Together with the 24 hours this bounds the runs
+  that an update with a fault of its own costs.
+- The description has exactly one rebase box, and it is not ticked. The description also holds the
+  release notes of the dependency, so the script accepts the box only as the line Renovate writes
+  under its last heading `### Configuration`.
+- No review asks for changes. Without a hold label the first read already skips the pull request for
+  this, and its line does not mention a rebase; the line of the second read does.
+- Renovate does not merge a held pull request itself. The script reads that from exactly one line `**Automerge**: Disabled …` between that heading and the
+  box. Renovate ignores the hold labels, so a held pull request that turned green could merge.
+- The job acts in the repository (see "Central merge queue"), the pull request is still open, not a
+  draft and not queued, and neither its head nor the base branch has moved when both are read again
+  before the edit. The labels (`stop-updating` and the hold labels), the reviews and the description
+  are read again there too.
+
+One run asks for at most four rebases (`REBASES_PER_RUN`), because each one starts a whole CI run and
+a repaired base branch can make many pull requests due at once. The run decides them after all other
+pull requests, the oldest head commit first, and prints `waits for a later run` for the rest once the
+four places are taken. When the deadline ends the run before that, the remaining ones get no line and
+count as unfinished. A pull request that the second read rules out, because it changed or its base
+branch moved, takes none of the four places. One that ends in an error does, also when only the
+second read failed: after a failed edit the box can be ticked although the answer was lost.
+
+A red pull request that is skipped for an earlier reason is not considered, and its line says nothing
+about a rebase: no approval of the head, a review that asks for changes, a removal from the queue
+that still holds it, or `renovate/stability-days` not passed. For a held one only the last of these
+has that effect.
+
+A held pull request is included because the hold stops the merge, not the update: it takes one of
+the ten places too, and the person who decides needs a result that is about the update.
+
+The state is the edit history of the description on GitHub (`userContentEdits`). The edit writes
+`<!-- central-queue rebase-base:<commit> -->` beside the box. Renovate replaces the description on its
+next run, but the revision stays readable, also when Renovate cleared the box without a new head. A
+box that is still ticked is never ticked again. If a person deletes a revision, the script makes no
+further request for that pull request.
+
+The box is used and not the label `rebase`, which Renovate reads as well: the label cannot carry the
+base commit, so the request and its record would be two writes, and one could fail.
+
+Known limits:
+
+- A commit that a person pushes between the request and Renovate's next run is discarded, as with a
+  box ticked by hand.
+- The script cannot tell a broken base branch from an update with a fault of its own. Such an update
+  is rebased too, and each time costs one full CI run.
+- An audit can turn red again on the base branch after its last green run there. Until a newer run on
+  the base branch shows this, each pull request that is due gets one wasted request. Its next request
+  needs a green run on the base branch that is newer than the new failure, and it waits 7 days.
+- A pull request whose failed run finished after the last green run of that check on the base branch
+  gets no request, also when the base branch was already repaired. It waits for the next green run of
+  the check there.
 
 ## Release version check
 
