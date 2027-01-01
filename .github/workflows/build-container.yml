@@ -339,8 +339,10 @@ jobs:
 
       - name: Write the report with every finding
         # Code scanning shows only what an update can repair. This report also
-        # lists the other findings, in every severity.
+        # lists the other findings, in every severity. It is for reading only,
+        # so a failure here must not stop a build or a release.
         id: all_findings
+        continue-on-error: true
         if: inputs.scan && (inputs.push || steps.scan_ref.outputs.ref != '')
         env:
           SCAN_REF: ${{ inputs.push && format('{0}@{1}', env.IMAGE_REF, steps.build.outputs.digest) || steps.scan_ref.outputs.ref }}
@@ -348,12 +350,15 @@ jobs:
           TRIVY_CACHE_DIR: ${{ github.workspace }}/.cache/trivy
         run: |
           set -euo pipefail
-          trivy image --format json --output trivy-all-findings.json --scanners vuln "$SCAN_REF"
+          # Without the image configuration, because build arguments can stand there.
+          trivy image --format json --output "$RUNNER_TEMP/trivy-all-findings.json" --scanners vuln "$SCAN_REF"
+          jq 'del(.Metadata.ImageConfig)' "$RUNNER_TEMP/trivy-all-findings.json" > trivy-all-findings.json
           # An artifact name can occur only once in a run, and a caller can run
           # this job in a matrix.
           echo "name=trivy-all-findings-$(basename "${SCAN_REF%%[:@]*}")-$(openssl rand -hex 4)" >> "$GITHUB_OUTPUT"
 
       - name: Keep the report with every finding
+        continue-on-error: true
         if: steps.all_findings.outputs.name != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

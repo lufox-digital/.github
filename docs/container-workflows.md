@@ -103,7 +103,8 @@ severities of its severity input. A finding without a repair from the vendor giv
 nothing to do; the first scan after the vendor publishes one reports it.
 
 Each scan also writes a report with every finding, in every severity and also without a repair. It is
-the artifact `trivy-all-findings-…` of the workflow run and stays for 30 days.
+the artifact `trivy-all-findings-…` of the workflow run and stays for 30 days. The configuration of
+the image is not in it, because build arguments can stand there.
 
 `build-container-bake.yml` scans each image that it builds. The first image, in the order of the
 image names, has the empty code scanning category, the further ones have `container-scan-2`,

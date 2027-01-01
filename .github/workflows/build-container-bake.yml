@@ -649,7 +649,9 @@ jobs:
             # Report-only (no exit-code): findings surface via SARIF/code-scanning,
             # they do not fail the build — matches build-container.yml.
             # --ignore-unfixed: report only what an update can repair. The
-            # second scan lists every finding, for the artifact below.
+            # second scan lists every finding, for the artifact below. The image
+            # configuration stays out, because build arguments can stand there.
+            # That report is for reading only, so its failure stops nothing.
             trivy image \
               --ignore-unfixed \
               --format sarif \
@@ -657,11 +659,16 @@ jobs:
               --severity "$SEVERITY" \
               --scanners vuln,secret \
               "$ref"
-            trivy image \
-              --format json \
-              --output "trivy-all-findings/${ref//[^A-Za-z0-9._-]/-}.json" \
-              --scanners vuln \
-              "$ref"
+            full="${ref//[^A-Za-z0-9._-]/-}.json"
+            if ! { trivy image \
+                --format json \
+                --output "$RUNNER_TEMP/$full" \
+                --scanners vuln \
+                "$ref" \
+              && jq 'del(.Metadata.ImageConfig)' "$RUNNER_TEMP/$full" > "trivy-all-findings/$full"; }; then
+              rm -f "trivy-all-findings/$full"
+              echo "::warning title=No full Trivy report::The report with every finding of $ref could not be written. The report for code scanning is not affected."
+            fi
             # Give each image's SARIF a distinct category (automationDetails.id).
             # codeql-action/upload-sarif rejects multiple runs sharing one id,
             # which happens when more than one target is scanned. GitHub takes
@@ -684,6 +691,7 @@ jobs:
           echo "all_findings=trivy-all-findings-$(openssl rand -hex 4)" >> "$GITHUB_OUTPUT"
 
       - name: Keep the report with every finding
+        continue-on-error: true
         if: inputs.scan && (inputs.push || inputs.load) && steps.trivy.outputs.count != '0'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
