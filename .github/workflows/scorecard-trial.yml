@@ -1,0 +1,12 @@
+name: Scorecard trial
+on:
+  pull_request:
+permissions: {}
+jobs:
+  scorecard:
+    uses: ./.github/workflows/scorecard.yml
+    permissions:
+      contents: read
+      security-events: write
+      id-token: write
+      actions: read
