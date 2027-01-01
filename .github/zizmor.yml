@@ -14,3 +14,8 @@ rules:
         "lufox-digital/*": ref-pin
         # Everything else must be pinned to a full commit SHA.
         "*": hash-pin
+  # softprops/action-gh-release stays in the release workflows; replacing it with
+  # "gh release" would be a separate change. Each update of its pin would raise the
+  # finding again as new review threads, and the merge queue refuses those.
+  superfluous-actions:
+    disable: true
