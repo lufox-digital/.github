@@ -48,7 +48,7 @@ everything else is hash-pinned.
 | **zizmor** | Enforcement (audit) | `.github/zizmor.yml` `unpinned-uses` policy — authoritative. |
 | **Renovate** | Dependency updates | Not pinned by default; repos opt into the `:pinning` sub-preset, which pins third-party actions and exempts `lufox-digital/**`. |
 | **SonarCloud** | Secondary audit | Rule `githubactions:S7637` flags external actions without a SHA. |
-| **OpenSSF Scorecard** | Score signal | `Pinned-Dependencies` check; org-owned ref-pins lower the sub-score by design. |
+| **OpenSSF Scorecard** | Score signal | `Pinned-Dependencies` check; org-owned ref-pins lower the sub-score by design. The shared `scorecard.yml` leaves them out of the code scanning alerts. |
 | **CodeQL** | Secondary audit, not configurable through the shared reusable workflow | Rule `actions/unpinned-tag` flags org-owned `@main` too; the shared `codeql.yml` exposes no ownership-policy or model-pack input. Findings on `lufox-digital/*` are dismissed as `won't fix`, citing this ADR. |
 
 ### GitHub
@@ -125,6 +125,21 @@ Ref-pinning org-owned resources lowers that sub-score slightly. This is an
 accepted trade-off: propagating first-party fixes without per-consumer digest
 bumps outweighs a few points on a check whose threat model (untrusted upstream)
 does not apply to our own repositories.
+
+The alerts do not repeat this. Before the shared `scorecard.yml` uploads a result
+to code scanning, it leaves out:
+
+- each `Pinned-Dependencies` finding in `.github/workflows/` that names
+  `lufox-digital/*` at `@main` as the called action or workflow. Scorecard has no
+  option to exempt single calls. A third-party action, a Dockerfile image, an
+  install command and a finding without the called value stay reported.
+- the checks `CII-Best-Practices`, `Code-Review`, `Fuzzing` and `Maintained`. They
+  rate how a project is run and point to no defect in it. A maintainer annotation
+  (`.github/scorecard.yml` in a repository) could exempt them too, but only there.
+
+The published score is computed before that step and still counts all of them.
+Alerts of these two kinds close with the next Scorecard run on the default branch
+of a repository.
 
 ### CodeQL
 
