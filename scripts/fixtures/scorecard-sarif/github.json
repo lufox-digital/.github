@@ -1,0 +1,2164 @@
+{
+ "source": "Scorecard run 53209856441 of lufox-digital/.github, 2027-01-01, without the descriptions of the rules",
+ "sarif": {
+  "version": "2.1.0",
+  "runs": [
+   {
+    "automationDetails": {
+     "id": "supply-chain/local/d7552fb3cdc05e9f6426177d3328887304fce554-01 Jan 27 22:42 +0000"
+    },
+    "tool": {
+     "driver": {
+      "name": "Scorecard",
+      "semanticVersion": "v5.7.0"
+     }
+    },
+    "results": [
+     {
+      "ruleId": "LicenseID",
+      "ruleIndex": 1,
+      "message": {
+       "text": "score is 0: license file not detected:\nWarn: project does not have a license file\nClick Remediation section below to solve this issue"
+      },
+      "locations": [
+       {
+        "physicalLocation": {
+         "region": {
+          "startLine": 1
+         },
+         "artifactLocation": {
+          "uri": "no file associated with this alert",
+          "uriBaseId": "%SRCROOT%"
+         }
+        }
+       }
+      ]
+     },
+     {
+      "ruleId": "FuzzingID",
+      "ruleIndex": 6,
+      "message": {
+       "text": "score is 0: project is not fuzzed:\nWarn: no fuzzer integrations found\nClick Remediation section below to solve this issue"
+      },
+      "locations": [
+       {
+        "physicalLocation": {
+         "region": {
+          "startLine": 1
+         },
+         "artifactLocation": {
+          "uri": "no file associated with this alert",
+          "uriBaseId": "%SRCROOT%"
+         }
+        }
+       }
+      ]
+     },
+     {
+      "ruleId": "TokenPermissionsID",
+      "ruleIndex": 7,
+      "message": {
+       "text": "score is 9: jobLevel 'contents' permission set to 'write'\nRemediation tip: Visit [https://app.stepsecurity.io/secureworkflow](https://app.stepsecurity.io/secureworkflow/file://./ansible-galaxy-release.yml/unknown?enable=permissions).\nTick the 'Restrict permissions for GITHUB_TOKEN'\nUntick other options\nNOTE: If you want to resolve multiple issues at once, you can visit [https://app.stepsecurity.io/securerepo](https://app.stepsecurity.io/securerepo) instead.\nClick Remediation section below for further remediation help"
+      },
+      "locations": [
+       {
+        "physicalLocation": {
+         "region": {
+          "startLine": 138,
+          "endLine": 138,
+          "snippet": {
+           "text": "write"
+          }
+         },
+         "artifactLocation": {
+          "uri": ".github/workflows/ansible-galaxy-release.yml",
+          "uriBaseId": "%SRCROOT%"
+         }
+        },
+        "message": {
+         "text": "jobLevel 'contents' permission set to 'write'\nRemediation tip: Visit [https://app.stepsecurity.io/secureworkflow](https://app.stepsecurity.io/secureworkflow/file://./ansible-galaxy-release.yml/unknown?enable=permissions).\nTick the 'Restrict permissions for GITHUB_TOKEN'\nUntick other options\nNOTE: If you want to resolve multiple issues at once, you can visit [https://app.stepsecurity.io/securerepo](https://app.stepsecurity.io/securerepo) instead."
+        }
+       }
+      ]
+     },
+     {
+      "ruleId": "TokenPermissionsID",
+      "ruleIndex": 7,
+      "message": {
+       "text": "score is 9: jobLevel 'packages' permission set to 'write'\nRemediation tip: Visit [https://app.stepsecurity.io/secureworkflow](https://app.stepsecurity.io/secureworkflow/file://./attest-image.yml/unknown?enable=permissions).\nTick the 'Restrict permissions for GITHUB_TOKEN'\nUntick other options\nNOTE: If you want to resolve multiple issues at once, you can visit [https://app.stepsecurity.io/securerepo](https://app.stepsecurity.io/securerepo) instead.\nClick Remediation section below for further remediation help"
+      },
+      "locations": [
+       {
+        "physicalLocation": {
+         "region": {
+          "startLine": 145,
+          "endLine": 145,
+          "snippet": {
+           "text": "write"
+          }
+         },
+         "artifactLocation": {
+          "uri": ".github/workflows/attest-image.yml",
+          "uriBaseId": "%SRCROOT%"
+         }
+        },
+        "message": {
+         "text": "jobLevel 'packages' permission set to 'write'\nRemediation tip: Visit [https://app.stepsecurity.io/secureworkflow](https://app.stepsecurity.io/secureworkflow/file://./attest-image.yml/unknown?enable=permissions).\nTick the 'Restrict permissions for GITHUB_TOKEN'\nUntick other options\nNOTE: If you want to resolve multiple issues at once, you can visit [https://app.stepsecurity.io/securerepo](https://app.stepsecurity.io/securerepo) instead."
+        }
+       }
+      ]
+     },
+     {
+      "ruleId": "TokenPermissionsID",
+      "ruleIndex": 7,
+      "message": {
+       "text": "score is 9: jobLevel 'packages' permission set to 'write'\nRemediation tip: Visit [https://app.stepsecurity.io/secureworkflow](https://app.stepsecurity.io/secureworkflow/file://./attest-sbom.yml/unknown?enable=permissions).\nTick the 'Restrict permissions for GITHUB_TOKEN'\nUntick other options\nNOTE: If you want to resolve multiple issues at once, you can visit [https://app.stepsecurity.io/securerepo](https://app.stepsecurity.io/securerepo) instead.\nClick Remediation section below for further remediation help"
+      },
+      "locations": [
+       {
+        "physicalLocation": {
+         "region": {
+          "startLine": 174,
+          "endLine": 174,
+          "snippet": {
+           "text": "write"
+          }
+         },
+         "artifactLocation": {
+          "uri": ".github/workflows/attest-sbom.yml",
+          "uriBaseId": "%SRCROOT%"
+         }
+        },
+        "message": {
+         "text": "jobLevel 'packages' permission set to 'write'\nRemediation tip: Visit [https://app.stepsecurity.io/secureworkflow](https://app.stepsecurity.io/secureworkflow/file://./attest-sbom.yml/unknown?enable=permissions).\nTick the 'Restrict permissions for GITHUB_TOKEN'\nUntick other options\nNOTE: If you want to resolve multiple issues at once, you can visit [https://app.stepsecurity.io/securerepo](https://app.stepsecurity.io/securerepo) instead."
+        }
+       }
+      ]
+     },
+     {
+      "ruleId": "TokenPermissionsID",
+      "ruleIndex": 7,
+      "message": {
+       "text": "score is 9: jobLevel 'contents' permission set to 'write'\nRemediation tip: Visit [https://app.stepsecurity.io/secureworkflow](https://app.stepsecurity.io/secureworkflow/file://./auto-merge-deps.yml/unknown?enable=permissions).\nTick the 'Restrict permissions for GITHUB_TOKEN'\nUntick other options\nNOTE: If you want to resolve multiple issues at once, you can visit [https://app.stepsecurity.io/securerepo](https://app.stepsecurity.io/securerepo) instead.\nClick Remediation section below for further remediation help"
+      },
+      "locations": [
+       {
+        "physicalLocation": {
+         "region": {
+          "startLine": 137,
+          "endLine": 137,
+          "snippet": {
+           "text": "write"
+          }
+         },
+         "artifactLocation": {
+          "uri": ".github/workflows/auto-merge-deps.yml",
+          "uriBaseId": "%SRCROOT%"
+         }
+        },
+        "message": {
+         "text": "jobLevel 'contents' permission set to 'write'\nRemediation tip: Visit [https://app.stepsecurity.io/secureworkflow](https://app.stepsecurity.io/secureworkflow/file://./auto-merge-deps.yml/unknown?enable=permissions).\nTick the 'Restrict permissions for GITHUB_TOKEN'\nUntick other options\nNOTE: If you want to resolve multiple issues at once, you can visit [https://app.stepsecurity.io/securerepo](https://app.stepsecurity.io/securerepo) instead."
+        }
+       }
+      ]
+     },
+     {
+      "ruleId": "TokenPermissionsID",
+      "ruleIndex": 7,
+      "message": {
+       "text": "score is 9: jobLevel 'packages' permission set to 'write'\nRemediation tip: Visit [https://app.stepsecurity.io/secureworkflow](https://app.stepsecurity.io/secureworkflow/file://./build-container-bake.yml/unknown?enable=permissions).\nTick the 'Restrict permissions for GITHUB_TOKEN'\nUntick other options\nNOTE: If you want to resolve multiple issues at once, you can visit [https://app.stepsecurity.io/securerepo](https://app.stepsecurity.io/securerepo) instead.\nClick Remediation section below for further remediation help"
+      },
+      "locations": [
+       {
+        "physicalLocation": {
+         "region": {
+          "startLine": 345,
+          "endLine": 345,
+          "snippet": {
+           "text": "write"
+          }
+         },
+         "artifactLocation": {
+          "uri": ".github/workflows/build-container-bake.yml",
+          "uriBaseId": "%SRCROOT%"
+         }
+        },
+        "message": {
+         "text": "jobLevel 'packages' permission set to 'write'\nRemediation tip: Visit [https://app.stepsecurity.io/secureworkflow](https://app.stepsecurity.io/secureworkflow/file://./build-container-bake.yml/unknown?enable=permissions).\nTick the 'Restrict permissions for GITHUB_TOKEN'\nUntick other options\nNOTE: If you want to resolve multiple issues at once, you can visit [https://app.stepsecurity.io/securerepo](https://app.stepsecurity.io/securerepo) instead."
+        }
+       }
+      ]
+     },
+     {
+      "ruleId": "TokenPermissionsID",
+      "ruleIndex": 7,
+      "message": {
+       "text": "score is 9: jobLevel 'packages' permission set to 'write'\nRemediation tip: Visit [https://app.stepsecurity.io/secureworkflow](https://app.stepsecurity.io/secureworkflow/file://./build-container-bake.yml/unknown?enable=permissions).\nTick the 'Restrict permissions for GITHUB_TOKEN'\nUntick other options\nNOTE: If you want to resolve multiple issues at once, you can visit [https://app.stepsecurity.io/securerepo](https://app.stepsecurity.io/securerepo) instead.\nClick Remediation section below for further remediation help"
+      },
+      "locations": [
+       {
+        "physicalLocation": {
+         "region": {
+          "startLine": 779,
+          "endLine": 779,
+          "snippet": {
+           "text": "write"
+          }
+         },
+         "artifactLocation": {
+          "uri": ".github/workflows/build-container-bake.yml",
+          "uriBaseId": "%SRCROOT%"
+         }
+        },
+        "message": {
+         "text": "jobLevel 'packages' permission set to 'write'\nRemediation tip: Visit [https://app.stepsecurity.io/secureworkflow](https://app.stepsecurity.io/secureworkflow/file://./build-container-bake.yml/unknown?enable=permissions).\nTick the 'Restrict permissions for GITHUB_TOKEN'\nUntick other options\nNOTE: If you want to resolve multiple issues at once, you can visit [https://app.stepsecurity.io/securerepo](https://app.stepsecurity.io/securerepo) instead."
+        }
+       }
+      ]
+     },
+     {
+      "ruleId": "TokenPermissionsID",
+      "ruleIndex": 7,
+      "message": {
+       "text": "score is 9: jobLevel 'contents' permission set to 'write'\nRemediation tip: Visit [https://app.stepsecurity.io/secureworkflow](https://app.stepsecurity.io/secureworkflow/file://./build-go-attest.yml/unknown?enable=permissions).\nTick the 'Restrict permissions for GITHUB_TOKEN'\nUntick other options\nNOTE: If you want to resolve multiple issues at once, you can visit [https://app.stepsecurity.io/securerepo](https://app.stepsecurity.io/securerepo) instead.\nClick Remediation section below for further remediation help"
+      },
+      "locations": [
+       {
+        "physicalLocation": {
+         "region": {
+          "startLine": 152,
+          "endLine": 152,
+          "snippet": {
+           "text": "write"
+          }
+         },
+         "artifactLocation": {
+          "uri": ".github/workflows/build-go-attest.yml",
+          "uriBaseId": "%SRCROOT%"
+         }
+        },
+        "message": {
+         "text": "jobLevel 'contents' permission set to 'write'\nRemediation tip: Visit [https://app.stepsecurity.io/secureworkflow](https://app.stepsecurity.io/secureworkflow/file://./build-go-attest.yml/unknown?enable=permissions).\nTick the 'Restrict permissions for GITHUB_TOKEN'\nUntick other options\nNOTE: If you want to resolve multiple issues at once, you can visit [https://app.stepsecurity.io/securerepo](https://app.stepsecurity.io/securerepo) instead."
+        }
+       }
+      ]
+     },
+     {
+      "ruleId": "TokenPermissionsID",
+      "ruleIndex": 7,
+      "message": {
+       "text": "score is 9: jobLevel 'contents' permission set to 'write'\nRemediation tip: Visit [https://app.stepsecurity.io/secureworkflow](https://app.stepsecurity.io/secureworkflow/file://./bun-dependency-submission.yml/unknown?enable=permissions).\nTick the 'Restrict permissions for GITHUB_TOKEN'\nUntick other options\nNOTE: If you want to resolve multiple issues at once, you can visit [https://app.stepsecurity.io/securerepo](https://app.stepsecurity.io/securerepo) instead.\nClick Remediation section below for further remediation help"
+      },
+      "locations": [
+       {
+        "physicalLocation": {
+         "region": {
+          "startLine": 70,
+          "endLine": 70,
+          "snippet": {
+           "text": "write"
+          }
+         },
+         "artifactLocation": {
+          "uri": ".github/workflows/bun-dependency-submission.yml",
+          "uriBaseId": "%SRCROOT%"
+         }
+        },
+        "message": {
+         "text": "jobLevel 'contents' permission set to 'write'\nRemediation tip: Visit [https://app.stepsecurity.io/secureworkflow](https://app.stepsecurity.io/secureworkflow/file://./bun-dependency-submission.yml/unknown?enable=permissions).\nTick the 'Restrict permissions for GITHUB_TOKEN'\nUntick other options\nNOTE: If you want to resolve multiple issues at once, you can visit [https://app.stepsecurity.io/securerepo](https://app.stepsecurity.io/securerepo) instead."
+        }
+       }
+      ]
+     },
+     {
+      "ruleId": "TokenPermissionsID",
+      "ruleIndex": 7,
+      "message": {
+       "text": "score is 9: jobLevel 'security-events' permission set to 'write'\nRemediation tip: Visit [https://app.stepsecurity.io/secureworkflow](https://app.stepsecurity.io/secureworkflow/file://./ci.yml/unknown?enable=permissions).\nTick the 'Restrict permissions for GITHUB_TOKEN'\nUntick other options\nNOTE: If you want to resolve multiple issues at once, you can visit [https://app.stepsecurity.io/securerepo](https://app.stepsecurity.io/securerepo) instead.\nClick Remediation section below for further remediation help"
+      },
+      "locations": [
+       {
+        "physicalLocation": {
+         "region": {
+          "startLine": 125,
+          "endLine": 125,
+          "snippet": {
+           "text": "write"
+          }
+         },
+         "artifactLocation": {
+          "uri": ".github/workflows/ci.yml",
+          "uriBaseId": "%SRCROOT%"
+         }
+        },
+        "message": {
+         "text": "jobLevel 'security-events' permission set to 'write'\nRemediation tip: Visit [https://app.stepsecurity.io/secureworkflow](https://app.stepsecurity.io/secureworkflow/file://./ci.yml/unknown?enable=permissions).\nTick the 'Restrict permissions for GITHUB_TOKEN'\nUntick other options\nNOTE: If you want to resolve multiple issues at once, you can visit [https://app.stepsecurity.io/securerepo](https://app.stepsecurity.io/securerepo) instead."
+        }
+       }
+      ]
+     },
+     {
+      "ruleId": "TokenPermissionsID",
+      "ruleIndex": 7,
+      "message": {
+       "text": "score is 9: jobLevel 'contents' permission set to 'write'\nRemediation tip: Visit [https://app.stepsecurity.io/secureworkflow](https://app.stepsecurity.io/secureworkflow/file://./dependency-merge-controller.yml/unknown?enable=permissions).\nTick the 'Restrict permissions for GITHUB_TOKEN'\nUntick other options\nNOTE: If you want to resolve multiple issues at once, you can visit [https://app.stepsecurity.io/securerepo](https://app.stepsecurity.io/securerepo) instead.\nClick Remediation section below for further remediation help"
+      },
+      "locations": [
+       {
+        "physicalLocation": {
+         "region": {
+          "startLine": 68,
+          "endLine": 68,
+          "snippet": {
+           "text": "write"
+          }
+         },
+         "artifactLocation": {
+          "uri": ".github/workflows/dependency-merge-controller.yml",
+          "uriBaseId": "%SRCROOT%"
+         }
+        },
+        "message": {
+         "text": "jobLevel 'contents' permission set to 'write'\nRemediation tip: Visit [https://app.stepsecurity.io/secureworkflow](https://app.stepsecurity.io/secureworkflow/file://./dependency-merge-controller.yml/unknown?enable=permissions).\nTick the 'Restrict permissions for GITHUB_TOKEN'\nUntick other options\nNOTE: If you want to resolve multiple issues at once, you can visit [https://app.stepsecurity.io/securerepo](https://app.stepsecurity.io/securerepo) instead."
+        }
+       }
+      ]
+     },
+     {
+      "ruleId": "TokenPermissionsID",
+      "ruleIndex": 7,
+      "message": {
+       "text": "score is 9: jobLevel 'packages' permission set to 'write'\nRemediation tip: Visit [https://app.stepsecurity.io/secureworkflow](https://app.stepsecurity.io/secureworkflow/file://./docker-image-ci.yml/unknown?enable=permissions).\nTick the 'Restrict permissions for GITHUB_TOKEN'\nUntick other options\nNOTE: If you want to resolve multiple issues at once, you can visit [https://app.stepsecurity.io/securerepo](https://app.stepsecurity.io/securerepo) instead.\nClick Remediation section below for further remediation help"
+      },
+      "locations": [
+       {
+        "physicalLocation": {
+         "region": {
+          "startLine": 235,
+          "endLine": 235,
+          "snippet": {
+           "text": "write"
+          }
+         },
+         "artifactLocation": {
+          "uri": ".github/workflows/docker-image-ci.yml",
+          "uriBaseId": "%SRCROOT%"
+         }
+        },
+        "message": {
+         "text": "jobLevel 'packages' permission set to 'write'\nRemediation tip: Visit [https://app.stepsecurity.io/secureworkflow](https://app.stepsecurity.io/secureworkflow/file://./docker-image-ci.yml/unknown?enable=permissions).\nTick the 'Restrict permissions for GITHUB_TOKEN'\nUntick other options\nNOTE: If you want to resolve multiple issues at once, you can visit [https://app.stepsecurity.io/securerepo](https://app.stepsecurity.io/securerepo) instead."
+        }
+       }
+      ]
+     },
+     {
+      "ruleId": "TokenPermissionsID",
+      "ruleIndex": 7,
+      "message": {
+       "text": "score is 9: jobLevel 'security-events' permission set to 'write'\nRemediation tip: Visit [https://app.stepsecurity.io/secureworkflow](https://app.stepsecurity.io/secureworkflow/file://./docker-image-ci.yml/unknown?enable=permissions).\nTick the 'Restrict permissions for GITHUB_TOKEN'\nUntick other options\nNOTE: If you want to resolve multiple issues at once, you can visit [https://app.stepsecurity.io/securerepo](https://app.stepsecurity.io/securerepo) instead.\nClick Remediation section below for further remediation help"
+      },
+      "locations": [
+       {
+        "physicalLocation": {
+         "region": {
+          "startLine": 236,
+          "endLine": 236,
+          "snippet": {
+           "text": "write"
+          }
+         },
+         "artifactLocation": {
+          "uri": ".github/workflows/docker-image-ci.yml",
+          "uriBaseId": "%SRCROOT%"
+         }
+        },
+        "message": {
+         "text": "jobLevel 'security-events' permission set to 'write'\nRemediation tip: Visit [https://app.stepsecurity.io/secureworkflow](https://app.stepsecurity.io/secureworkflow/file://./docker-image-ci.yml/unknown?enable=permissions).\nTick the 'Restrict permissions for GITHUB_TOKEN'\nUntick other options\nNOTE: If you want to resolve multiple issues at once, you can visit [https://app.stepsecurity.io/securerepo](https://app.stepsecurity.io/securerepo) instead."
+        }
+       }
+      ]
+     },
+     {
+      "ruleId": "TokenPermissionsID",
+      "ruleIndex": 7,
+      "message": {
+       "text": "score is 9: jobLevel 'security-events' permission set to 'write'\nRemediation tip: Visit [https://app.stepsecurity.io/secureworkflow](https://app.stepsecurity.io/secureworkflow/file://./docker-image-ci.yml/unknown?enable=permissions).\nTick the 'Restrict permissions for GITHUB_TOKEN'\nUntick other options\nNOTE: If you want to resolve multiple issues at once, you can visit [https://app.stepsecurity.io/securerepo](https://app.stepsecurity.io/securerepo) instead.\nClick Remediation section below for further remediation help"
+      },
+      "locations": [
+       {
+        "physicalLocation": {
+         "region": {
+          "startLine": 289,
+          "endLine": 289,
+          "snippet": {
+           "text": "write"
+          }
+         },
+         "artifactLocation": {
+          "uri": ".github/workflows/docker-image-ci.yml",
+          "uriBaseId": "%SRCROOT%"
+         }
+        },
+        "message": {
+         "text": "jobLevel 'security-events' permission set to 'write'\nRemediation tip: Visit [https://app.stepsecurity.io/secureworkflow](https://app.stepsecurity.io/secureworkflow/file://./docker-image-ci.yml/unknown?enable=permissions).\nTick the 'Restrict permissions for GITHUB_TOKEN'\nUntick other options\nNOTE: If you want to resolve multiple issues at once, you can visit [https://app.stepsecurity.io/securerepo](https://app.stepsecurity.io/securerepo) instead."
+        }
+       }
+      ]
+     },
+     {
+      "ruleId": "TokenPermissionsID",
+      "ruleIndex": 7,
+      "message": {
+       "text": "score is 9: jobLevel 'security-events' permission set to 'write'\nRemediation tip: Visit [https://app.stepsecurity.io/secureworkflow](https://app.stepsecurity.io/secureworkflow/file://./docker-image-ci.yml/unknown?enable=permissions).\nTick the 'Restrict permissions for GITHUB_TOKEN'\nUntick other options\nNOTE: If you want to resolve multiple issues at once, you can visit [https://app.stepsecurity.io/securerepo](https://app.stepsecurity.io/securerepo) instead.\nClick Remediation section below for further remediation help"
+      },
+      "locations": [
+       {
+        "physicalLocation": {
+         "region": {
+          "startLine": 279,
+          "endLine": 279,
+          "snippet": {
+           "text": "write"
+          }
+         },
+         "artifactLocation": {
+          "uri": ".github/workflows/docker-image-ci.yml",
+          "uriBaseId": "%SRCROOT%"
+         }
+        },
+        "message": {
+         "text": "jobLevel 'security-events' permission set to 'write'\nRemediation tip: Visit [https://app.stepsecurity.io/secureworkflow](https://app.stepsecurity.io/secureworkflow/file://./docker-image-ci.yml/unknown?enable=permissions).\nTick the 'Restrict permissions for GITHUB_TOKEN'\nUntick other options\nNOTE: If you want to resolve multiple issues at once, you can visit [https://app.stepsecurity.io/securerepo](https://app.stepsecurity.io/securerepo) instead."
+        }
+       }
+      ]
+     },
+     {
+      "ruleId": "TokenPermissionsID",
+      "ruleIndex": 7,
+      "message": {
+       "text": "score is 9: jobLevel 'contents' permission set to 'write'\nRemediation tip: Visit [https://app.stepsecurity.io/secureworkflow](https://app.stepsecurity.io/secureworkflow/file://./gh-release-image.yml/unknown?enable=permissions).\nTick the 'Restrict permissions for GITHUB_TOKEN'\nUntick other options\nNOTE: If you want to resolve multiple issues at once, you can visit [https://app.stepsecurity.io/securerepo](https://app.stepsecurity.io/securerepo) instead.\nClick Remediation section below for further remediation help"
+      },
+      "locations": [
+       {
+        "physicalLocation": {
+         "region": {
+          "startLine": 81,
+          "endLine": 81,
+          "snippet": {
+           "text": "write"
+          }
+         },
+         "artifactLocation": {
+          "uri": ".github/workflows/gh-release-image.yml",
+          "uriBaseId": "%SRCROOT%"
+         }
+        },
+        "message": {
+         "text": "jobLevel 'contents' permission set to 'write'\nRemediation tip: Visit [https://app.stepsecurity.io/secureworkflow](https://app.stepsecurity.io/secureworkflow/file://./gh-release-image.yml/unknown?enable=permissions).\nTick the 'Restrict permissions for GITHUB_TOKEN'\nUntick other options\nNOTE: If you want to resolve multiple issues at once, you can visit [https://app.stepsecurity.io/securerepo](https://app.stepsecurity.io/securerepo) instead."
+        }
+       }
+      ]
+     },
+     {
+      "ruleId": "TokenPermissionsID",
+      "ruleIndex": 7,
+      "message": {
+       "text": "score is 9: jobLevel 'packages' permission set to 'write'\nRemediation tip: Visit [https://app.stepsecurity.io/secureworkflow](https://app.stepsecurity.io/secureworkflow/file://./ghcr-retention.yml/unknown?enable=permissions).\nTick the 'Restrict permissions for GITHUB_TOKEN'\nUntick other options\nNOTE: If you want to resolve multiple issues at once, you can visit [https://app.stepsecurity.io/securerepo](https://app.stepsecurity.io/securerepo) instead.\nClick Remediation section below for further remediation help"
+      },
+      "locations": [
+       {
+        "physicalLocation": {
+         "region": {
+          "startLine": 148,
+          "endLine": 148,
+          "snippet": {
+           "text": "write"
+          }
+         },
+         "artifactLocation": {
+          "uri": ".github/workflows/ghcr-retention.yml",
+          "uriBaseId": "%SRCROOT%"
+         }
+        },
+        "message": {
+         "text": "jobLevel 'packages' permission set to 'write'\nRemediation tip: Visit [https://app.stepsecurity.io/secureworkflow](https://app.stepsecurity.io/secureworkflow/file://./ghcr-retention.yml/unknown?enable=permissions).\nTick the 'Restrict permissions for GITHUB_TOKEN'\nUntick other options\nNOTE: If you want to resolve multiple issues at once, you can visit [https://app.stepsecurity.io/securerepo](https://app.stepsecurity.io/securerepo) instead."
+        }
+       }
+      ]
+     },
+     {
+      "ruleId": "TokenPermissionsID",
+      "ruleIndex": 7,
+      "message": {
+       "text": "score is 9: jobLevel 'packages' permission set to 'write'\nRemediation tip: Visit [https://app.stepsecurity.io/secureworkflow](https://app.stepsecurity.io/secureworkflow/file://./ghcr-retention.yml/unknown?enable=permissions).\nTick the 'Restrict permissions for GITHUB_TOKEN'\nUntick other options\nNOTE: If you want to resolve multiple issues at once, you can visit [https://app.stepsecurity.io/securerepo](https://app.stepsecurity.io/securerepo) instead.\nClick Remediation section below for further remediation help"
+      },
+      "locations": [
+       {
+        "physicalLocation": {
+         "region": {
+          "startLine": 356,
+          "endLine": 356,
+          "snippet": {
+           "text": "write"
+          }
+         },
+         "artifactLocation": {
+          "uri": ".github/workflows/ghcr-retention.yml",
+          "uriBaseId": "%SRCROOT%"
+         }
+        },
+        "message": {
+         "text": "jobLevel 'packages' permission set to 'write'\nRemediation tip: Visit [https://app.stepsecurity.io/secureworkflow](https://app.stepsecurity.io/secureworkflow/file://./ghcr-retention.yml/unknown?enable=permissions).\nTick the 'Restrict permissions for GITHUB_TOKEN'\nUntick other options\nNOTE: If you want to resolve multiple issues at once, you can visit [https://app.stepsecurity.io/securerepo](https://app.stepsecurity.io/securerepo) instead."
+        }
+       }
+      ]
+     },
+     {
+      "ruleId": "TokenPermissionsID",
+      "ruleIndex": 7,
+      "message": {
+       "text": "score is 9: jobLevel 'packages' permission set to 'write'\nRemediation tip: Visit [https://app.stepsecurity.io/secureworkflow](https://app.stepsecurity.io/secureworkflow/file://./ghcr-retention.yml/unknown?enable=permissions).\nTick the 'Restrict permissions for GITHUB_TOKEN'\nUntick other options\nNOTE: If you want to resolve multiple issues at once, you can visit [https://app.stepsecurity.io/securerepo](https://app.stepsecurity.io/securerepo) instead.\nClick Remediation section below for further remediation help"
+      },
+      "locations": [
+       {
+        "physicalLocation": {
+         "region": {
+          "startLine": 561,
+          "endLine": 561,
+          "snippet": {
+           "text": "write"
+          }
+         },
+         "artifactLocation": {
+          "uri": ".github/workflows/ghcr-retention.yml",
+          "uriBaseId": "%SRCROOT%"
+         }
+        },
+        "message": {
+         "text": "jobLevel 'packages' permission set to 'write'\nRemediation tip: Visit [https://app.stepsecurity.io/secureworkflow](https://app.stepsecurity.io/secureworkflow/file://./ghcr-retention.yml/unknown?enable=permissions).\nTick the 'Restrict permissions for GITHUB_TOKEN'\nUntick other options\nNOTE: If you want to resolve multiple issues at once, you can visit [https://app.stepsecurity.io/securerepo](https://app.stepsecurity.io/securerepo) instead."
+        }
+       }
+      ]
+     },
+     {
+      "ruleId": "TokenPermissionsID",
+      "ruleIndex": 7,
+      "message": {
+       "text": "score is 9: jobLevel 'contents' permission set to 'write'\nRemediation tip: Visit [https://app.stepsecurity.io/secureworkflow](https://app.stepsecurity.io/secureworkflow/file://./golib-create-release.yml/unknown?enable=permissions).\nTick the 'Restrict permissions for GITHUB_TOKEN'\nUntick other options\nNOTE: If you want to resolve multiple issues at once, you can visit [https://app.stepsecurity.io/securerepo](https://app.stepsecurity.io/securerepo) instead.\nClick Remediation section below for further remediation help"
+      },
+      "locations": [
+       {
+        "physicalLocation": {
+         "region": {
+          "startLine": 134,
+          "endLine": 134,
+          "snippet": {
+           "text": "write"
+          }
+         },
+         "artifactLocation": {
+          "uri": ".github/workflows/golib-create-release.yml",
+          "uriBaseId": "%SRCROOT%"
+         }
+        },
+        "message": {
+         "text": "jobLevel 'contents' permission set to 'write'\nRemediation tip: Visit [https://app.stepsecurity.io/secureworkflow](https://app.stepsecurity.io/secureworkflow/file://./golib-create-release.yml/unknown?enable=permissions).\nTick the 'Restrict permissions for GITHUB_TOKEN'\nUntick other options\nNOTE: If you want to resolve multiple issues at once, you can visit [https://app.stepsecurity.io/securerepo](https://app.stepsecurity.io/securerepo) instead."
+        }
+       }
+      ]
+     },
+     {
+      "ruleId": "TokenPermissionsID",
+      "ruleIndex": 7,
+      "message": {
+       "text": "score is 9: jobLevel 'security-events' permission set to 'write'\nRemediation tip: Visit [https://app.stepsecurity.io/secureworkflow](https://app.stepsecurity.io/secureworkflow/file://./node-ci.yml/unknown?enable=permissions).\nTick the 'Restrict permissions for GITHUB_TOKEN'\nUntick other options\nNOTE: If you want to resolve multiple issues at once, you can visit [https://app.stepsecurity.io/securerepo](https://app.stepsecurity.io/securerepo) instead.\nClick Remediation section below for further remediation help"
+      },
+      "locations": [
+       {
+        "physicalLocation": {
+         "region": {
+          "startLine": 222,
+          "endLine": 222,
+          "snippet": {
+           "text": "write"
+          }
+         },
+         "artifactLocation": {
+          "uri": ".github/workflows/node-ci.yml",
+          "uriBaseId": "%SRCROOT%"
+         }
+        },
+        "message": {
+         "text": "jobLevel 'security-events' permission set to 'write'\nRemediation tip: Visit [https://app.stepsecurity.io/secureworkflow](https://app.stepsecurity.io/secureworkflow/file://./node-ci.yml/unknown?enable=permissions).\nTick the 'Restrict permissions for GITHUB_TOKEN'\nUntick other options\nNOTE: If you want to resolve multiple issues at once, you can visit [https://app.stepsecurity.io/securerepo](https://app.stepsecurity.io/securerepo) instead."
+        }
+       }
+      ]
+     },
+     {
+      "ruleId": "TokenPermissionsID",
+      "ruleIndex": 7,
+      "message": {
+       "text": "score is 9: jobLevel 'security-events' permission set to 'write'\nRemediation tip: Visit [https://app.stepsecurity.io/secureworkflow](https://app.stepsecurity.io/secureworkflow/file://./node-ci.yml/unknown?enable=permissions).\nTick the 'Restrict permissions for GITHUB_TOKEN'\nUntick other options\nNOTE: If you want to resolve multiple issues at once, you can visit [https://app.stepsecurity.io/securerepo](https://app.stepsecurity.io/securerepo) instead.\nClick Remediation section below for further remediation help"
+      },
+      "locations": [
+       {
+        "physicalLocation": {
+         "region": {
+          "startLine": 232,
+          "endLine": 232,
+          "snippet": {
+           "text": "write"
+          }
+         },
+         "artifactLocation": {
+          "uri": ".github/workflows/node-ci.yml",
+          "uriBaseId": "%SRCROOT%"
+         }
+        },
+        "message": {
+         "text": "jobLevel 'security-events' permission set to 'write'\nRemediation tip: Visit [https://app.stepsecurity.io/secureworkflow](https://app.stepsecurity.io/secureworkflow/file://./node-ci.yml/unknown?enable=permissions).\nTick the 'Restrict permissions for GITHUB_TOKEN'\nUntick other options\nNOTE: If you want to resolve multiple issues at once, you can visit [https://app.stepsecurity.io/securerepo](https://app.stepsecurity.io/securerepo) instead."
+        }
+       }
+      ]
+     },
+     {
+      "ruleId": "TokenPermissionsID",
+      "ruleIndex": 7,
+      "message": {
+       "text": "score is 9: jobLevel 'contents' permission set to 'write'\nRemediation tip: Visit [https://app.stepsecurity.io/secureworkflow](https://app.stepsecurity.io/secureworkflow/file://./node-release.yml/unknown?enable=permissions).\nTick the 'Restrict permissions for GITHUB_TOKEN'\nUntick other options\nNOTE: If you want to resolve multiple issues at once, you can visit [https://app.stepsecurity.io/securerepo](https://app.stepsecurity.io/securerepo) instead.\nClick Remediation section below for further remediation help"
+      },
+      "locations": [
+       {
+        "physicalLocation": {
+         "region": {
+          "startLine": 834,
+          "endLine": 834,
+          "snippet": {
+           "text": "write"
+          }
+         },
+         "artifactLocation": {
+          "uri": ".github/workflows/node-release.yml",
+          "uriBaseId": "%SRCROOT%"
+         }
+        },
+        "message": {
+         "text": "jobLevel 'contents' permission set to 'write'\nRemediation tip: Visit [https://app.stepsecurity.io/secureworkflow](https://app.stepsecurity.io/secureworkflow/file://./node-release.yml/unknown?enable=permissions).\nTick the 'Restrict permissions for GITHUB_TOKEN'\nUntick other options\nNOTE: If you want to resolve multiple issues at once, you can visit [https://app.stepsecurity.io/securerepo](https://app.stepsecurity.io/securerepo) instead."
+        }
+       }
+      ]
+     },
+     {
+      "ruleId": "TokenPermissionsID",
+      "ruleIndex": 7,
+      "message": {
+       "text": "score is 9: jobLevel 'security-events' permission set to 'write'\nRemediation tip: Visit [https://app.stepsecurity.io/secureworkflow](https://app.stepsecurity.io/secureworkflow/file://./python-app-ci.yml/unknown?enable=permissions).\nTick the 'Restrict permissions for GITHUB_TOKEN'\nUntick other options\nNOTE: If you want to resolve multiple issues at once, you can visit [https://app.stepsecurity.io/securerepo](https://app.stepsecurity.io/securerepo) instead.\nClick Remediation section below for further remediation help"
+      },
+      "locations": [
+       {
+        "physicalLocation": {
+         "region": {
+          "startLine": 267,
+          "endLine": 267,
+          "snippet": {
+           "text": "write"
+          }
+         },
+         "artifactLocation": {
+          "uri": ".github/workflows/python-app-ci.yml",
+          "uriBaseId": "%SRCROOT%"
+         }
+        },
+        "message": {
+         "text": "jobLevel 'security-events' permission set to 'write'\nRemediation tip: Visit [https://app.stepsecurity.io/secureworkflow](https://app.stepsecurity.io/secureworkflow/file://./python-app-ci.yml/unknown?enable=permissions).\nTick the 'Restrict permissions for GITHUB_TOKEN'\nUntick other options\nNOTE: If you want to resolve multiple issues at once, you can visit [https://app.stepsecurity.io/securerepo](https://app.stepsecurity.io/securerepo) instead."
+        }
+       }
+      ]
+     },
+     {
+      "ruleId": "TokenPermissionsID",
+      "ruleIndex": 7,
+      "message": {
+       "text": "score is 9: jobLevel 'security-events' permission set to 'write'\nRemediation tip: Visit [https://app.stepsecurity.io/secureworkflow](https://app.stepsecurity.io/secureworkflow/file://./python-app-ci.yml/unknown?enable=permissions).\nTick the 'Restrict permissions for GITHUB_TOKEN'\nUntick other options\nNOTE: If you want to resolve multiple issues at once, you can visit [https://app.stepsecurity.io/securerepo](https://app.stepsecurity.io/securerepo) instead.\nClick Remediation section below for further remediation help"
+      },
+      "locations": [
+       {
+        "physicalLocation": {
+         "region": {
+          "startLine": 275,
+          "endLine": 275,
+          "snippet": {
+           "text": "write"
+          }
+         },
+         "artifactLocation": {
+          "uri": ".github/workflows/python-app-ci.yml",
+          "uriBaseId": "%SRCROOT%"
+         }
+        },
+        "message": {
+         "text": "jobLevel 'security-events' permission set to 'write'\nRemediation tip: Visit [https://app.stepsecurity.io/secureworkflow](https://app.stepsecurity.io/secureworkflow/file://./python-app-ci.yml/unknown?enable=permissions).\nTick the 'Restrict permissions for GITHUB_TOKEN'\nUntick other options\nNOTE: If you want to resolve multiple issues at once, you can visit [https://app.stepsecurity.io/securerepo](https://app.stepsecurity.io/securerepo) instead."
+        }
+       }
+      ]
+     },
+     {
+      "ruleId": "TokenPermissionsID",
+      "ruleIndex": 7,
+      "message": {
+       "text": "score is 9: jobLevel 'security-events' permission set to 'write'\nRemediation tip: Visit [https://app.stepsecurity.io/secureworkflow](https://app.stepsecurity.io/secureworkflow/file://./python-app-ci.yml/unknown?enable=permissions).\nTick the 'Restrict permissions for GITHUB_TOKEN'\nUntick other options\nNOTE: If you want to resolve multiple issues at once, you can visit [https://app.stepsecurity.io/securerepo](https://app.stepsecurity.io/securerepo) instead.\nClick Remediation section below for further remediation help"
+      },
+      "locations": [
+       {
+        "physicalLocation": {
+         "region": {
+          "startLine": 241,
+          "endLine": 241,
+          "snippet": {
+           "text": "write"
+          }
+         },
+         "artifactLocation": {
+          "uri": ".github/workflows/python-app-ci.yml",
+          "uriBaseId": "%SRCROOT%"
+         }
+        },
+        "message": {
+         "text": "jobLevel 'security-events' permission set to 'write'\nRemediation tip: Visit [https://app.stepsecurity.io/secureworkflow](https://app.stepsecurity.io/secureworkflow/file://./python-app-ci.yml/unknown?enable=permissions).\nTick the 'Restrict permissions for GITHUB_TOKEN'\nUntick other options\nNOTE: If you want to resolve multiple issues at once, you can visit [https://app.stepsecurity.io/securerepo](https://app.stepsecurity.io/securerepo) instead."
+        }
+       }
+      ]
+     },
+     {
+      "ruleId": "TokenPermissionsID",
+      "ruleIndex": 7,
+      "message": {
+       "text": "score is 9: jobLevel 'security-events' permission set to 'write'\nRemediation tip: Visit [https://app.stepsecurity.io/secureworkflow](https://app.stepsecurity.io/secureworkflow/file://./python-app-ci.yml/unknown?enable=permissions).\nTick the 'Restrict permissions for GITHUB_TOKEN'\nUntick other options\nNOTE: If you want to resolve multiple issues at once, you can visit [https://app.stepsecurity.io/securerepo](https://app.stepsecurity.io/securerepo) instead.\nClick Remediation section below for further remediation help"
+      },
+      "locations": [
+       {
+        "physicalLocation": {
+         "region": {
+          "startLine": 251,
+          "endLine": 251,
+          "snippet": {
+           "text": "write"
+          }
+         },
+         "artifactLocation": {
+          "uri": ".github/workflows/python-app-ci.yml",
+          "uriBaseId": "%SRCROOT%"
+         }
+        },
+        "message": {
+         "text": "jobLevel 'security-events' permission set to 'write'\nRemediation tip: Visit [https://app.stepsecurity.io/secureworkflow](https://app.stepsecurity.io/secureworkflow/file://./python-app-ci.yml/unknown?enable=permissions).\nTick the 'Restrict permissions for GITHUB_TOKEN'\nUntick other options\nNOTE: If you want to resolve multiple issues at once, you can visit [https://app.stepsecurity.io/securerepo](https://app.stepsecurity.io/securerepo) instead."
+        }
+       }
+      ]
+     },
+     {
+      "ruleId": "TokenPermissionsID",
+      "ruleIndex": 7,
+      "message": {
+       "text": "score is 9: jobLevel 'contents' permission set to 'write'\nRemediation tip: Visit [https://app.stepsecurity.io/secureworkflow](https://app.stepsecurity.io/secureworkflow/file://./python-release.yml/unknown?enable=permissions).\nTick the 'Restrict permissions for GITHUB_TOKEN'\nUntick other options\nNOTE: If you want to resolve multiple issues at once, you can visit [https://app.stepsecurity.io/securerepo](https://app.stepsecurity.io/securerepo) instead.\nClick Remediation section below for further remediation help"
+      },
+      "locations": [
+       {
+        "physicalLocation": {
+         "region": {
+          "startLine": 276,
+          "endLine": 276,
+          "snippet": {
+           "text": "write"
+          }
+         },
+         "artifactLocation": {
+          "uri": ".github/workflows/python-release.yml",
+          "uriBaseId": "%SRCROOT%"
+         }
+        },
+        "message": {
+         "text": "jobLevel 'contents' permission set to 'write'\nRemediation tip: Visit [https://app.stepsecurity.io/secureworkflow](https://app.stepsecurity.io/secureworkflow/file://./python-release.yml/unknown?enable=permissions).\nTick the 'Restrict permissions for GITHUB_TOKEN'\nUntick other options\nNOTE: If you want to resolve multiple issues at once, you can visit [https://app.stepsecurity.io/securerepo](https://app.stepsecurity.io/securerepo) instead."
+        }
+       }
+      ]
+     },
+     {
+      "ruleId": "TokenPermissionsID",
+      "ruleIndex": 7,
+      "message": {
+       "text": "score is 9: jobLevel 'contents' permission set to 'write'\nRemediation tip: Visit [https://app.stepsecurity.io/secureworkflow](https://app.stepsecurity.io/secureworkflow/file://./release-composer-package.yml/unknown?enable=permissions).\nTick the 'Restrict permissions for GITHUB_TOKEN'\nUntick other options\nNOTE: If you want to resolve multiple issues at once, you can visit [https://app.stepsecurity.io/securerepo](https://app.stepsecurity.io/securerepo) instead.\nClick Remediation section below for further remediation help"
+      },
+      "locations": [
+       {
+        "physicalLocation": {
+         "region": {
+          "startLine": 95,
+          "endLine": 95,
+          "snippet": {
+           "text": "write"
+          }
+         },
+         "artifactLocation": {
+          "uri": ".github/workflows/release-composer-package.yml",
+          "uriBaseId": "%SRCROOT%"
+         }
+        },
+        "message": {
+         "text": "jobLevel 'contents' permission set to 'write'\nRemediation tip: Visit [https://app.stepsecurity.io/secureworkflow](https://app.stepsecurity.io/secureworkflow/file://./release-composer-package.yml/unknown?enable=permissions).\nTick the 'Restrict permissions for GITHUB_TOKEN'\nUntick other options\nNOTE: If you want to resolve multiple issues at once, you can visit [https://app.stepsecurity.io/securerepo](https://app.stepsecurity.io/securerepo) instead."
+        }
+       }
+      ]
+     },
+     {
+      "ruleId": "TokenPermissionsID",
+      "ruleIndex": 7,
+      "message": {
+       "text": "score is 9: jobLevel 'contents' permission set to 'write'\nRemediation tip: Visit [https://app.stepsecurity.io/secureworkflow](https://app.stepsecurity.io/secureworkflow/file://./release-go-app.yml/unknown?enable=permissions).\nTick the 'Restrict permissions for GITHUB_TOKEN'\nUntick other options\nNOTE: If you want to resolve multiple issues at once, you can visit [https://app.stepsecurity.io/securerepo](https://app.stepsecurity.io/securerepo) instead.\nClick Remediation section below for further remediation help"
+      },
+      "locations": [
+       {
+        "physicalLocation": {
+         "region": {
+          "startLine": 711,
+          "endLine": 711,
+          "snippet": {
+           "text": "write"
+          }
+         },
+         "artifactLocation": {
+          "uri": ".github/workflows/release-go-app.yml",
+          "uriBaseId": "%SRCROOT%"
+         }
+        },
+        "message": {
+         "text": "jobLevel 'contents' permission set to 'write'\nRemediation tip: Visit [https://app.stepsecurity.io/secureworkflow](https://app.stepsecurity.io/secureworkflow/file://./release-go-app.yml/unknown?enable=permissions).\nTick the 'Restrict permissions for GITHUB_TOKEN'\nUntick other options\nNOTE: If you want to resolve multiple issues at once, you can visit [https://app.stepsecurity.io/securerepo](https://app.stepsecurity.io/securerepo) instead."
+        }
+       }
+      ]
+     },
+     {
+      "ruleId": "TokenPermissionsID",
+      "ruleIndex": 7,
+      "message": {
+       "text": "score is 9: jobLevel 'contents' permission set to 'write'\nRemediation tip: Visit [https://app.stepsecurity.io/secureworkflow](https://app.stepsecurity.io/secureworkflow/file://./release-please.yml/unknown?enable=permissions).\nTick the 'Restrict permissions for GITHUB_TOKEN'\nUntick other options\nNOTE: If you want to resolve multiple issues at once, you can visit [https://app.stepsecurity.io/securerepo](https://app.stepsecurity.io/securerepo) instead.\nClick Remediation section below for further remediation help"
+      },
+      "locations": [
+       {
+        "physicalLocation": {
+         "region": {
+          "startLine": 55,
+          "endLine": 55,
+          "snippet": {
+           "text": "write"
+          }
+         },
+         "artifactLocation": {
+          "uri": ".github/workflows/release-please.yml",
+          "uriBaseId": "%SRCROOT%"
+         }
+        },
+        "message": {
+         "text": "jobLevel 'contents' permission set to 'write'\nRemediation tip: Visit [https://app.stepsecurity.io/secureworkflow](https://app.stepsecurity.io/secureworkflow/file://./release-please.yml/unknown?enable=permissions).\nTick the 'Restrict permissions for GITHUB_TOKEN'\nUntick other options\nNOTE: If you want to resolve multiple issues at once, you can visit [https://app.stepsecurity.io/securerepo](https://app.stepsecurity.io/securerepo) instead."
+        }
+       }
+      ]
+     },
+     {
+      "ruleId": "TokenPermissionsID",
+      "ruleIndex": 7,
+      "message": {
+       "text": "score is 9: jobLevel 'contents' permission set to 'write'\nRemediation tip: Visit [https://app.stepsecurity.io/secureworkflow](https://app.stepsecurity.io/secureworkflow/file://./release-source-archive.yml/unknown?enable=permissions).\nTick the 'Restrict permissions for GITHUB_TOKEN'\nUntick other options\nNOTE: If you want to resolve multiple issues at once, you can visit [https://app.stepsecurity.io/securerepo](https://app.stepsecurity.io/securerepo) instead.\nClick Remediation section below for further remediation help"
+      },
+      "locations": [
+       {
+        "physicalLocation": {
+         "region": {
+          "startLine": 335,
+          "endLine": 335,
+          "snippet": {
+           "text": "write"
+          }
+         },
+         "artifactLocation": {
+          "uri": ".github/workflows/release-source-archive.yml",
+          "uriBaseId": "%SRCROOT%"
+         }
+        },
+        "message": {
+         "text": "jobLevel 'contents' permission set to 'write'\nRemediation tip: Visit [https://app.stepsecurity.io/secureworkflow](https://app.stepsecurity.io/secureworkflow/file://./release-source-archive.yml/unknown?enable=permissions).\nTick the 'Restrict permissions for GITHUB_TOKEN'\nUntick other options\nNOTE: If you want to resolve multiple issues at once, you can visit [https://app.stepsecurity.io/securerepo](https://app.stepsecurity.io/securerepo) instead."
+        }
+       }
+      ]
+     },
+     {
+      "ruleId": "TokenPermissionsID",
+      "ruleIndex": 7,
+      "message": {
+       "text": "score is 9: jobLevel 'security-events' permission set to 'write'\nRemediation tip: Visit [https://app.stepsecurity.io/secureworkflow](https://app.stepsecurity.io/secureworkflow/file://./scorecard-trial.yml/unknown?enable=permissions).\nTick the 'Restrict permissions for GITHUB_TOKEN'\nUntick other options\nNOTE: If you want to resolve multiple issues at once, you can visit [https://app.stepsecurity.io/securerepo](https://app.stepsecurity.io/securerepo) instead.\nClick Remediation section below for further remediation help"
+      },
+      "locations": [
+       {
+        "physicalLocation": {
+         "region": {
+          "startLine": 10,
+          "endLine": 10,
+          "snippet": {
+           "text": "write"
+          }
+         },
+         "artifactLocation": {
+          "uri": ".github/workflows/scorecard-trial.yml",
+          "uriBaseId": "%SRCROOT%"
+         }
+        },
+        "message": {
+         "text": "jobLevel 'security-events' permission set to 'write'\nRemediation tip: Visit [https://app.stepsecurity.io/secureworkflow](https://app.stepsecurity.io/secureworkflow/file://./scorecard-trial.yml/unknown?enable=permissions).\nTick the 'Restrict permissions for GITHUB_TOKEN'\nUntick other options\nNOTE: If you want to resolve multiple issues at once, you can visit [https://app.stepsecurity.io/securerepo](https://app.stepsecurity.io/securerepo) instead."
+        }
+       }
+      ]
+     },
+     {
+      "ruleId": "TokenPermissionsID",
+      "ruleIndex": 7,
+      "message": {
+       "text": "score is 9: no topLevel permission defined\nRemediation tip: Visit [https://app.stepsecurity.io/secureworkflow](https://app.stepsecurity.io/secureworkflow/file://./ghcr-retention.yml/unknown?enable=permissions).\nTick the 'Restrict permissions for GITHUB_TOKEN'\nUntick other options\nNOTE: If you want to resolve multiple issues at once, you can visit [https://app.stepsecurity.io/securerepo](https://app.stepsecurity.io/securerepo) instead.\nClick Remediation section below for further remediation help"
+      },
+      "locations": [
+       {
+        "physicalLocation": {
+         "region": {
+          "startLine": 1,
+          "endLine": 1
+         },
+         "artifactLocation": {
+          "uri": ".github/workflows/ghcr-retention.yml",
+          "uriBaseId": "%SRCROOT%"
+         }
+        },
+        "message": {
+         "text": "no topLevel permission defined\nRemediation tip: Visit [https://app.stepsecurity.io/secureworkflow](https://app.stepsecurity.io/secureworkflow/file://./ghcr-retention.yml/unknown?enable=permissions).\nTick the 'Restrict permissions for GITHUB_TOKEN'\nUntick other options\nNOTE: If you want to resolve multiple issues at once, you can visit [https://app.stepsecurity.io/securerepo](https://app.stepsecurity.io/securerepo) instead."
+        }
+       }
+      ]
+     },
+     {
+      "ruleId": "PinnedDependenciesID",
+      "ruleIndex": 8,
+      "message": {
+       "text": "score is 8: third-party GitHubAction not pinned by hash\nClick Remediation section below to solve this issue"
+      },
+      "locations": [
+       {
+        "physicalLocation": {
+         "region": {
+          "startLine": 119,
+          "endLine": 119,
+          "snippet": {
+           "text": "lufox-digital/.github/.github/actions/dependency-merge-controller@main"
+          }
+         },
+         "artifactLocation": {
+          "uri": ".github/workflows/dependency-merge-controller.yml",
+          "uriBaseId": "%SRCROOT%"
+         }
+        },
+        "message": {
+         "text": "third-party GitHubAction not pinned by hash"
+        }
+       }
+      ]
+     },
+     {
+      "ruleId": "PinnedDependenciesID",
+      "ruleIndex": 8,
+      "message": {
+       "text": "score is 8: third-party GitHubAction not pinned by hash\nClick Remediation section below to solve this issue"
+      },
+      "locations": [
+       {
+        "physicalLocation": {
+         "region": {
+          "startLine": 286,
+          "endLine": 286,
+          "snippet": {
+           "text": "lufox-digital/.github/.github/workflows/betterleaks.yml@main"
+          }
+         },
+         "artifactLocation": {
+          "uri": ".github/workflows/docker-image-ci.yml",
+          "uriBaseId": "%SRCROOT%"
+         }
+        },
+        "message": {
+         "text": "third-party GitHubAction not pinned by hash"
+        }
+       }
+      ]
+     },
+     {
+      "ruleId": "PinnedDependenciesID",
+      "ruleIndex": 8,
+      "message": {
+       "text": "score is 8: third-party GitHubAction not pinned by hash\nClick Remediation section below to solve this issue"
+      },
+      "locations": [
+       {
+        "physicalLocation": {
+         "region": {
+          "startLine": 230,
+          "endLine": 230,
+          "snippet": {
+           "text": "lufox-digital/.github/.github/workflows/build-container.yml@main"
+          }
+         },
+         "artifactLocation": {
+          "uri": ".github/workflows/docker-image-ci.yml",
+          "uriBaseId": "%SRCROOT%"
+         }
+        },
+        "message": {
+         "text": "third-party GitHubAction not pinned by hash"
+        }
+       }
+      ]
+     },
+     {
+      "ruleId": "PinnedDependenciesID",
+      "ruleIndex": 8,
+      "message": {
+       "text": "score is 8: third-party GitHubAction not pinned by hash\nClick Remediation section below to solve this issue"
+      },
+      "locations": [
+       {
+        "physicalLocation": {
+         "region": {
+          "startLine": 261,
+          "endLine": 261,
+          "snippet": {
+           "text": "lufox-digital/.github/.github/workflows/smoke-test-container.yml@main"
+          }
+         },
+         "artifactLocation": {
+          "uri": ".github/workflows/docker-image-ci.yml",
+          "uriBaseId": "%SRCROOT%"
+         }
+        },
+        "message": {
+         "text": "third-party GitHubAction not pinned by hash"
+        }
+       }
+      ]
+     },
+     {
+      "ruleId": "PinnedDependenciesID",
+      "ruleIndex": 8,
+      "message": {
+       "text": "score is 8: third-party GitHubAction not pinned by hash\nClick Remediation section below to solve this issue"
+      },
+      "locations": [
+       {
+        "physicalLocation": {
+         "region": {
+          "startLine": 220,
+          "endLine": 220,
+          "snippet": {
+           "text": "lufox-digital/.github/.github/workflows/lint-compose.yml@main"
+          }
+         },
+         "artifactLocation": {
+          "uri": ".github/workflows/docker-image-ci.yml",
+          "uriBaseId": "%SRCROOT%"
+         }
+        },
+        "message": {
+         "text": "third-party GitHubAction not pinned by hash"
+        }
+       }
+      ]
+     },
+     {
+      "ruleId": "PinnedDependenciesID",
+      "ruleIndex": 8,
+      "message": {
+       "text": "score is 8: third-party GitHubAction not pinned by hash\nClick Remediation section below to solve this issue"
+      },
+      "locations": [
+       {
+        "physicalLocation": {
+         "region": {
+          "startLine": 213,
+          "endLine": 213,
+          "snippet": {
+           "text": "lufox-digital/.github/.github/workflows/lint-markdown.yml@main"
+          }
+         },
+         "artifactLocation": {
+          "uri": ".github/workflows/docker-image-ci.yml",
+          "uriBaseId": "%SRCROOT%"
+         }
+        },
+        "message": {
+         "text": "third-party GitHubAction not pinned by hash"
+        }
+       }
+      ]
+     },
+     {
+      "ruleId": "PinnedDependenciesID",
+      "ruleIndex": 8,
+      "message": {
+       "text": "score is 8: third-party GitHubAction not pinned by hash\nClick Remediation section below to solve this issue"
+      },
+      "locations": [
+       {
+        "physicalLocation": {
+         "region": {
+          "startLine": 294,
+          "endLine": 294,
+          "snippet": {
+           "text": "lufox-digital/.github/.github/workflows/dependency-review.yml@main"
+          }
+         },
+         "artifactLocation": {
+          "uri": ".github/workflows/docker-image-ci.yml",
+          "uriBaseId": "%SRCROOT%"
+         }
+        },
+        "message": {
+         "text": "third-party GitHubAction not pinned by hash"
+        }
+       }
+      ]
+     },
+     {
+      "ruleId": "PinnedDependenciesID",
+      "ruleIndex": 8,
+      "message": {
+       "text": "score is 8: third-party GitHubAction not pinned by hash\nClick Remediation section below to solve this issue"
+      },
+      "locations": [
+       {
+        "physicalLocation": {
+         "region": {
+          "startLine": 196,
+          "endLine": 196,
+          "snippet": {
+           "text": "lufox-digital/.github/.github/workflows/lint-container.yml@main"
+          }
+         },
+         "artifactLocation": {
+          "uri": ".github/workflows/docker-image-ci.yml",
+          "uriBaseId": "%SRCROOT%"
+         }
+        },
+        "message": {
+         "text": "third-party GitHubAction not pinned by hash"
+        }
+       }
+      ]
+     },
+     {
+      "ruleId": "PinnedDependenciesID",
+      "ruleIndex": 8,
+      "message": {
+       "text": "score is 8: third-party GitHubAction not pinned by hash\nClick Remediation section below to solve this issue"
+      },
+      "locations": [
+       {
+        "physicalLocation": {
+         "region": {
+          "startLine": 206,
+          "endLine": 206,
+          "snippet": {
+           "text": "lufox-digital/.github/.github/workflows/lint-yaml.yml@main"
+          }
+         },
+         "artifactLocation": {
+          "uri": ".github/workflows/docker-image-ci.yml",
+          "uriBaseId": "%SRCROOT%"
+         }
+        },
+        "message": {
+         "text": "third-party GitHubAction not pinned by hash"
+        }
+       }
+      ]
+     },
+     {
+      "ruleId": "PinnedDependenciesID",
+      "ruleIndex": 8,
+      "message": {
+       "text": "score is 8: third-party GitHubAction not pinned by hash\nClick Remediation section below to solve this issue"
+      },
+      "locations": [
+       {
+        "physicalLocation": {
+         "region": {
+          "startLine": 275,
+          "endLine": 275,
+          "snippet": {
+           "text": "lufox-digital/.github/.github/workflows/codeql.yml@main"
+          }
+         },
+         "artifactLocation": {
+          "uri": ".github/workflows/docker-image-ci.yml",
+          "uriBaseId": "%SRCROOT%"
+         }
+        },
+        "message": {
+         "text": "third-party GitHubAction not pinned by hash"
+        }
+       }
+      ]
+     },
+     {
+      "ruleId": "PinnedDependenciesID",
+      "ruleIndex": 8,
+      "message": {
+       "text": "score is 8: third-party GitHubAction not pinned by hash\nClick Remediation section below to solve this issue"
+      },
+      "locations": [
+       {
+        "physicalLocation": {
+         "region": {
+          "startLine": 542,
+          "endLine": 542,
+          "snippet": {
+           "text": "lufox-digital/.github/.github/actions/go-tool-build-cache@main"
+          }
+         },
+         "artifactLocation": {
+          "uri": ".github/workflows/go-check.yml",
+          "uriBaseId": "%SRCROOT%"
+         }
+        },
+        "message": {
+         "text": "third-party GitHubAction not pinned by hash"
+        }
+       }
+      ]
+     },
+     {
+      "ruleId": "PinnedDependenciesID",
+      "ruleIndex": 8,
+      "message": {
+       "text": "score is 8: third-party GitHubAction not pinned by hash\nClick Remediation section below to solve this issue"
+      },
+      "locations": [
+       {
+        "physicalLocation": {
+         "region": {
+          "startLine": 733,
+          "endLine": 733,
+          "snippet": {
+           "text": "lufox-digital/.github/.github/actions/go-tool-build-cache@main"
+          }
+         },
+         "artifactLocation": {
+          "uri": ".github/workflows/go-check.yml",
+          "uriBaseId": "%SRCROOT%"
+         }
+        },
+        "message": {
+         "text": "third-party GitHubAction not pinned by hash"
+        }
+       }
+      ]
+     },
+     {
+      "ruleId": "PinnedDependenciesID",
+      "ruleIndex": 8,
+      "message": {
+       "text": "score is 8: third-party GitHubAction not pinned by hash\nClick Remediation section below to solve this issue"
+      },
+      "locations": [
+       {
+        "physicalLocation": {
+         "region": {
+          "startLine": 209,
+          "endLine": 209,
+          "snippet": {
+           "text": "lufox-digital/.github/.github/workflows/node-audit.yml@main"
+          }
+         },
+         "artifactLocation": {
+          "uri": ".github/workflows/node-ci.yml",
+          "uriBaseId": "%SRCROOT%"
+         }
+        },
+        "message": {
+         "text": "third-party GitHubAction not pinned by hash"
+        }
+       }
+      ]
+     },
+     {
+      "ruleId": "PinnedDependenciesID",
+      "ruleIndex": 8,
+      "message": {
+       "text": "score is 8: third-party GitHubAction not pinned by hash\nClick Remediation section below to solve this issue"
+      },
+      "locations": [
+       {
+        "physicalLocation": {
+         "region": {
+          "startLine": 218,
+          "endLine": 218,
+          "snippet": {
+           "text": "lufox-digital/.github/.github/workflows/codeql.yml@main"
+          }
+         },
+         "artifactLocation": {
+          "uri": ".github/workflows/node-ci.yml",
+          "uriBaseId": "%SRCROOT%"
+         }
+        },
+        "message": {
+         "text": "third-party GitHubAction not pinned by hash"
+        }
+       }
+      ]
+     },
+     {
+      "ruleId": "PinnedDependenciesID",
+      "ruleIndex": 8,
+      "message": {
+       "text": "score is 8: third-party GitHubAction not pinned by hash\nClick Remediation section below to solve this issue"
+      },
+      "locations": [
+       {
+        "physicalLocation": {
+         "region": {
+          "startLine": 229,
+          "endLine": 229,
+          "snippet": {
+           "text": "lufox-digital/.github/.github/workflows/betterleaks.yml@main"
+          }
+         },
+         "artifactLocation": {
+          "uri": ".github/workflows/node-ci.yml",
+          "uriBaseId": "%SRCROOT%"
+         }
+        },
+        "message": {
+         "text": "third-party GitHubAction not pinned by hash"
+        }
+       }
+      ]
+     },
+     {
+      "ruleId": "PinnedDependenciesID",
+      "ruleIndex": 8,
+      "message": {
+       "text": "score is 8: third-party GitHubAction not pinned by hash\nClick Remediation section below to solve this issue"
+      },
+      "locations": [
+       {
+        "physicalLocation": {
+         "region": {
+          "startLine": 237,
+          "endLine": 237,
+          "snippet": {
+           "text": "lufox-digital/.github/.github/workflows/dependency-review.yml@main"
+          }
+         },
+         "artifactLocation": {
+          "uri": ".github/workflows/node-ci.yml",
+          "uriBaseId": "%SRCROOT%"
+         }
+        },
+        "message": {
+         "text": "third-party GitHubAction not pinned by hash"
+        }
+       }
+      ]
+     },
+     {
+      "ruleId": "PinnedDependenciesID",
+      "ruleIndex": 8,
+      "message": {
+       "text": "score is 8: third-party GitHubAction not pinned by hash\nClick Remediation section below to solve this issue"
+      },
+      "locations": [
+       {
+        "physicalLocation": {
+         "region": {
+          "startLine": 163,
+          "endLine": 163,
+          "snippet": {
+           "text": "lufox-digital/.github/.github/workflows/ts-check.yml@main"
+          }
+         },
+         "artifactLocation": {
+          "uri": ".github/workflows/node-ci.yml",
+          "uriBaseId": "%SRCROOT%"
+         }
+        },
+        "message": {
+         "text": "third-party GitHubAction not pinned by hash"
+        }
+       }
+      ]
+     },
+     {
+      "ruleId": "PinnedDependenciesID",
+      "ruleIndex": 8,
+      "message": {
+       "text": "score is 8: third-party GitHubAction not pinned by hash\nClick Remediation section below to solve this issue"
+      },
+      "locations": [
+       {
+        "physicalLocation": {
+         "region": {
+          "startLine": 180,
+          "endLine": 180,
+          "snippet": {
+           "text": "lufox-digital/.github/.github/workflows/node-test.yml@main"
+          }
+         },
+         "artifactLocation": {
+          "uri": ".github/workflows/node-ci.yml",
+          "uriBaseId": "%SRCROOT%"
+         }
+        },
+        "message": {
+         "text": "third-party GitHubAction not pinned by hash"
+        }
+       }
+      ]
+     },
+     {
+      "ruleId": "PinnedDependenciesID",
+      "ruleIndex": 8,
+      "message": {
+       "text": "score is 8: third-party GitHubAction not pinned by hash\nClick Remediation section below to solve this issue"
+      },
+      "locations": [
+       {
+        "physicalLocation": {
+         "region": {
+          "startLine": 196,
+          "endLine": 196,
+          "snippet": {
+           "text": "lufox-digital/.github/.github/workflows/node-build.yml@main"
+          }
+         },
+         "artifactLocation": {
+          "uri": ".github/workflows/node-ci.yml",
+          "uriBaseId": "%SRCROOT%"
+         }
+        },
+        "message": {
+         "text": "third-party GitHubAction not pinned by hash"
+        }
+       }
+      ]
+     },
+     {
+      "ruleId": "PinnedDependenciesID",
+      "ruleIndex": 8,
+      "message": {
+       "text": "score is 8: third-party GitHubAction not pinned by hash\nClick Remediation section below to solve this issue"
+      },
+      "locations": [
+       {
+        "physicalLocation": {
+         "region": {
+          "startLine": 248,
+          "endLine": 248,
+          "snippet": {
+           "text": "lufox-digital/.github/.github/workflows/betterleaks.yml@main"
+          }
+         },
+         "artifactLocation": {
+          "uri": ".github/workflows/python-app-ci.yml",
+          "uriBaseId": "%SRCROOT%"
+         }
+        },
+        "message": {
+         "text": "third-party GitHubAction not pinned by hash"
+        }
+       }
+      ]
+     },
+     {
+      "ruleId": "PinnedDependenciesID",
+      "ruleIndex": 8,
+      "message": {
+       "text": "score is 8: third-party GitHubAction not pinned by hash\nClick Remediation section below to solve this issue"
+      },
+      "locations": [
+       {
+        "physicalLocation": {
+         "region": {
+          "startLine": 256,
+          "endLine": 256,
+          "snippet": {
+           "text": "lufox-digital/.github/.github/workflows/dependency-review.yml@main"
+          }
+         },
+         "artifactLocation": {
+          "uri": ".github/workflows/python-app-ci.yml",
+          "uriBaseId": "%SRCROOT%"
+         }
+        },
+        "message": {
+         "text": "third-party GitHubAction not pinned by hash"
+        }
+       }
+      ]
+     },
+     {
+      "ruleId": "PinnedDependenciesID",
+      "ruleIndex": 8,
+      "message": {
+       "text": "score is 8: third-party GitHubAction not pinned by hash\nClick Remediation section below to solve this issue"
+      },
+      "locations": [
+       {
+        "physicalLocation": {
+         "region": {
+          "startLine": 264,
+          "endLine": 264,
+          "snippet": {
+           "text": "lufox-digital/.github/.github/workflows/zizmor.yml@main"
+          }
+         },
+         "artifactLocation": {
+          "uri": ".github/workflows/python-app-ci.yml",
+          "uriBaseId": "%SRCROOT%"
+         }
+        },
+        "message": {
+         "text": "third-party GitHubAction not pinned by hash"
+        }
+       }
+      ]
+     },
+     {
+      "ruleId": "PinnedDependenciesID",
+      "ruleIndex": 8,
+      "message": {
+       "text": "score is 8: third-party GitHubAction not pinned by hash\nClick Remediation section below to solve this issue"
+      },
+      "locations": [
+       {
+        "physicalLocation": {
+         "region": {
+          "startLine": 272,
+          "endLine": 272,
+          "snippet": {
+           "text": "lufox-digital/.github/.github/workflows/scorecard.yml@main"
+          }
+         },
+         "artifactLocation": {
+          "uri": ".github/workflows/python-app-ci.yml",
+          "uriBaseId": "%SRCROOT%"
+         }
+        },
+        "message": {
+         "text": "third-party GitHubAction not pinned by hash"
+        }
+       }
+      ]
+     },
+     {
+      "ruleId": "PinnedDependenciesID",
+      "ruleIndex": 8,
+      "message": {
+       "text": "score is 8: third-party GitHubAction not pinned by hash\nClick Remediation section below to solve this issue"
+      },
+      "locations": [
+       {
+        "physicalLocation": {
+         "region": {
+          "startLine": 194,
+          "endLine": 194,
+          "snippet": {
+           "text": "lufox-digital/.github/.github/workflows/python-ci.yml@main"
+          }
+         },
+         "artifactLocation": {
+          "uri": ".github/workflows/python-app-ci.yml",
+          "uriBaseId": "%SRCROOT%"
+         }
+        },
+        "message": {
+         "text": "third-party GitHubAction not pinned by hash"
+        }
+       }
+      ]
+     },
+     {
+      "ruleId": "PinnedDependenciesID",
+      "ruleIndex": 8,
+      "message": {
+       "text": "score is 8: third-party GitHubAction not pinned by hash\nClick Remediation section below to solve this issue"
+      },
+      "locations": [
+       {
+        "physicalLocation": {
+         "region": {
+          "startLine": 215,
+          "endLine": 215,
+          "snippet": {
+           "text": "lufox-digital/.github/.github/workflows/python-build.yml@main"
+          }
+         },
+         "artifactLocation": {
+          "uri": ".github/workflows/python-app-ci.yml",
+          "uriBaseId": "%SRCROOT%"
+         }
+        },
+        "message": {
+         "text": "third-party GitHubAction not pinned by hash"
+        }
+       }
+      ]
+     },
+     {
+      "ruleId": "PinnedDependenciesID",
+      "ruleIndex": 8,
+      "message": {
+       "text": "score is 8: third-party GitHubAction not pinned by hash\nClick Remediation section below to solve this issue"
+      },
+      "locations": [
+       {
+        "physicalLocation": {
+         "region": {
+          "startLine": 226,
+          "endLine": 226,
+          "snippet": {
+           "text": "lufox-digital/.github/.github/workflows/python-audit.yml@main"
+          }
+         },
+         "artifactLocation": {
+          "uri": ".github/workflows/python-app-ci.yml",
+          "uriBaseId": "%SRCROOT%"
+         }
+        },
+        "message": {
+         "text": "third-party GitHubAction not pinned by hash"
+        }
+       }
+      ]
+     },
+     {
+      "ruleId": "PinnedDependenciesID",
+      "ruleIndex": 8,
+      "message": {
+       "text": "score is 8: third-party GitHubAction not pinned by hash\nClick Remediation section below to solve this issue"
+      },
+      "locations": [
+       {
+        "physicalLocation": {
+         "region": {
+          "startLine": 237,
+          "endLine": 237,
+          "snippet": {
+           "text": "lufox-digital/.github/.github/workflows/codeql.yml@main"
+          }
+         },
+         "artifactLocation": {
+          "uri": ".github/workflows/python-app-ci.yml",
+          "uriBaseId": "%SRCROOT%"
+         }
+        },
+        "message": {
+         "text": "third-party GitHubAction not pinned by hash"
+        }
+       }
+      ]
+     },
+     {
+      "ruleId": "PinnedDependenciesID",
+      "ruleIndex": 8,
+      "message": {
+       "text": "score is 8: pipCommand not pinned by hash\nClick Remediation section below to solve this issue"
+      },
+      "locations": [
+       {
+        "physicalLocation": {
+         "region": {
+          "startLine": 149,
+          "endLine": 149,
+          "snippet": {
+           "text": "python3 -m pip install --only-binary=:all: --upgrade pip"
+          }
+         },
+         "artifactLocation": {
+          "uri": ".github/workflows/ansible-lint.yml",
+          "uriBaseId": "%SRCROOT%"
+         }
+        },
+        "message": {
+         "text": "pipCommand not pinned by hash"
+        }
+       }
+      ]
+     },
+     {
+      "ruleId": "PinnedDependenciesID",
+      "ruleIndex": 8,
+      "message": {
+       "text": "score is 8: pipCommand not pinned by hash\nClick Remediation section below to solve this issue"
+      },
+      "locations": [
+       {
+        "physicalLocation": {
+         "region": {
+          "startLine": 175,
+          "endLine": 175,
+          "snippet": {
+           "text": "python3 -m pip install --only-binary=:all: --upgrade pip"
+          }
+         },
+         "artifactLocation": {
+          "uri": ".github/workflows/ansible-molecule.yml",
+          "uriBaseId": "%SRCROOT%"
+         }
+        },
+        "message": {
+         "text": "pipCommand not pinned by hash"
+        }
+       }
+      ]
+     },
+     {
+      "ruleId": "PinnedDependenciesID",
+      "ruleIndex": 8,
+      "message": {
+       "text": "score is 8: pipCommand not pinned by hash\nClick Remediation section below to solve this issue"
+      },
+      "locations": [
+       {
+        "physicalLocation": {
+         "region": {
+          "startLine": 79,
+          "endLine": 79,
+          "snippet": {
+           "text": "python3 -m pip install --disable-pip-version-check --only-binary=:all: --target \"$RUNNER_TEMP/release-version-python\" git-cliff"
+          }
+         },
+         "artifactLocation": {
+          "uri": ".github/workflows/ci.yml",
+          "uriBaseId": "%SRCROOT%"
+         }
+        },
+        "message": {
+         "text": "pipCommand not pinned by hash"
+        }
+       }
+      ]
+     },
+     {
+      "ruleId": "PinnedDependenciesID",
+      "ruleIndex": 8,
+      "message": {
+       "text": "score is 8: pipCommand not pinned by hash\nClick Remediation section below to solve this issue"
+      },
+      "locations": [
+       {
+        "physicalLocation": {
+         "region": {
+          "startLine": 92,
+          "endLine": 92,
+          "snippet": {
+           "text": "pip install --only-binary=:all: --quiet yamllint"
+          }
+         },
+         "artifactLocation": {
+          "uri": ".github/workflows/lint-yaml.yml",
+          "uriBaseId": "%SRCROOT%"
+         }
+        },
+        "message": {
+         "text": "pipCommand not pinned by hash"
+        }
+       }
+      ]
+     },
+     {
+      "ruleId": "PinnedDependenciesID",
+      "ruleIndex": 8,
+      "message": {
+       "text": "score is 8: npmCommand not pinned by hash\nClick Remediation section below to solve this issue"
+      },
+      "locations": [
+       {
+        "physicalLocation": {
+         "region": {
+          "startLine": 118,
+          "endLine": 118,
+          "snippet": {
+           "text": "npm i --package-lock-only --ignore-scripts"
+          }
+         },
+         "artifactLocation": {
+          "uri": ".github/workflows/node-audit.yml",
+          "uriBaseId": "%SRCROOT%"
+         }
+        },
+        "message": {
+         "text": "npmCommand not pinned by hash"
+        }
+       }
+      ]
+     },
+     {
+      "ruleId": "PinnedDependenciesID",
+      "ruleIndex": 8,
+      "message": {
+       "text": "score is 8: npmCommand not pinned by hash\nClick Remediation section below to solve this issue"
+      },
+      "locations": [
+       {
+        "physicalLocation": {
+         "region": {
+          "startLine": 150,
+          "endLine": 150,
+          "snippet": {
+           "text": "npm i --package-lock-only --ignore-scripts"
+          }
+         },
+         "artifactLocation": {
+          "uri": ".github/workflows/node-audit.yml",
+          "uriBaseId": "%SRCROOT%"
+         }
+        },
+        "message": {
+         "text": "npmCommand not pinned by hash"
+        }
+       }
+      ]
+     },
+     {
+      "ruleId": "PinnedDependenciesID",
+      "ruleIndex": 8,
+      "message": {
+       "text": "score is 8: pipCommand not pinned by hash\nClick Remediation section below to solve this issue"
+      },
+      "locations": [
+       {
+        "physicalLocation": {
+         "region": {
+          "startLine": 184,
+          "endLine": 184,
+          "snippet": {
+           "text": "python -m pip install --only-binary=:all: --upgrade pip"
+          }
+         },
+         "artifactLocation": {
+          "uri": ".github/workflows/python-audit.yml",
+          "uriBaseId": "%SRCROOT%"
+         }
+        },
+        "message": {
+         "text": "pipCommand not pinned by hash"
+        }
+       }
+      ]
+     },
+     {
+      "ruleId": "PinnedDependenciesID",
+      "ruleIndex": 8,
+      "message": {
+       "text": "score is 8: pipCommand not pinned by hash\nClick Remediation section below to solve this issue"
+      },
+      "locations": [
+       {
+        "physicalLocation": {
+         "region": {
+          "startLine": 185,
+          "endLine": 185,
+          "snippet": {
+           "text": "pip install --only-binary=:all: 'bandit[toml]'"
+          }
+         },
+         "artifactLocation": {
+          "uri": ".github/workflows/python-audit.yml",
+          "uriBaseId": "%SRCROOT%"
+         }
+        },
+        "message": {
+         "text": "pipCommand not pinned by hash"
+        }
+       }
+      ]
+     },
+     {
+      "ruleId": "PinnedDependenciesID",
+      "ruleIndex": 8,
+      "message": {
+       "text": "score is 8: pipCommand not pinned by hash\nClick Remediation section below to solve this issue"
+      },
+      "locations": [
+       {
+        "physicalLocation": {
+         "region": {
+          "startLine": 273,
+          "endLine": 273,
+          "snippet": {
+           "text": "pip install --only-binary=:all: --upgrade pip"
+          }
+         },
+         "artifactLocation": {
+          "uri": ".github/workflows/python-audit.yml",
+          "uriBaseId": "%SRCROOT%"
+         }
+        },
+        "message": {
+         "text": "pipCommand not pinned by hash"
+        }
+       }
+      ]
+     },
+     {
+      "ruleId": "PinnedDependenciesID",
+      "ruleIndex": 8,
+      "message": {
+       "text": "score is 8: pipCommand not pinned by hash\nClick Remediation section below to solve this issue"
+      },
+      "locations": [
+       {
+        "physicalLocation": {
+         "region": {
+          "startLine": 274,
+          "endLine": 274,
+          "snippet": {
+           "text": "pip install -e '.[dev]'"
+          }
+         },
+         "artifactLocation": {
+          "uri": ".github/workflows/python-audit.yml",
+          "uriBaseId": "%SRCROOT%"
+         }
+        },
+        "message": {
+         "text": "pipCommand not pinned by hash"
+        }
+       }
+      ]
+     },
+     {
+      "ruleId": "PinnedDependenciesID",
+      "ruleIndex": 8,
+      "message": {
+       "text": "score is 8: pipCommand not pinned by hash\nClick Remediation section below to solve this issue"
+      },
+      "locations": [
+       {
+        "physicalLocation": {
+         "region": {
+          "startLine": 274,
+          "endLine": 274,
+          "snippet": {
+           "text": "pip install -e ."
+          }
+         },
+         "artifactLocation": {
+          "uri": ".github/workflows/python-audit.yml",
+          "uriBaseId": "%SRCROOT%"
+         }
+        },
+        "message": {
+         "text": "pipCommand not pinned by hash"
+        }
+       }
+      ]
+     },
+     {
+      "ruleId": "PinnedDependenciesID",
+      "ruleIndex": 8,
+      "message": {
+       "text": "score is 8: pipCommand not pinned by hash\nClick Remediation section below to solve this issue"
+      },
+      "locations": [
+       {
+        "physicalLocation": {
+         "region": {
+          "startLine": 274,
+          "endLine": 274,
+          "snippet": {
+           "text": "pip install -r requirements.txt"
+          }
+         },
+         "artifactLocation": {
+          "uri": ".github/workflows/python-audit.yml",
+          "uriBaseId": "%SRCROOT%"
+         }
+        },
+        "message": {
+         "text": "pipCommand not pinned by hash"
+        }
+       }
+      ]
+     },
+     {
+      "ruleId": "PinnedDependenciesID",
+      "ruleIndex": 8,
+      "message": {
+       "text": "score is 8: pipCommand not pinned by hash\nClick Remediation section below to solve this issue"
+      },
+      "locations": [
+       {
+        "physicalLocation": {
+         "region": {
+          "startLine": 295,
+          "endLine": 295,
+          "snippet": {
+           "text": "pip install --only-binary=:all: cyclonedx-bom"
+          }
+         },
+         "artifactLocation": {
+          "uri": ".github/workflows/python-audit.yml",
+          "uriBaseId": "%SRCROOT%"
+         }
+        },
+        "message": {
+         "text": "pipCommand not pinned by hash"
+        }
+       }
+      ]
+     },
+     {
+      "ruleId": "PinnedDependenciesID",
+      "ruleIndex": 8,
+      "message": {
+       "text": "score is 8: pipCommand not pinned by hash\nClick Remediation section below to solve this issue"
+      },
+      "locations": [
+       {
+        "physicalLocation": {
+         "region": {
+          "startLine": 124,
+          "endLine": 124,
+          "snippet": {
+           "text": "pip install --only-binary=:all: pip-audit"
+          }
+         },
+         "artifactLocation": {
+          "uri": ".github/workflows/python-audit.yml",
+          "uriBaseId": "%SRCROOT%"
+         }
+        },
+        "message": {
+         "text": "pipCommand not pinned by hash"
+        }
+       }
+      ]
+     },
+     {
+      "ruleId": "PinnedDependenciesID",
+      "ruleIndex": 8,
+      "message": {
+       "text": "score is 8: pipCommand not pinned by hash\nClick Remediation section below to solve this issue"
+      },
+      "locations": [
+       {
+        "physicalLocation": {
+         "region": {
+          "startLine": 129,
+          "endLine": 129,
+          "snippet": {
+           "text": "pip install --only-binary=:all: --upgrade pip pip-audit"
+          }
+         },
+         "artifactLocation": {
+          "uri": ".github/workflows/python-audit.yml",
+          "uriBaseId": "%SRCROOT%"
+         }
+        },
+        "message": {
+         "text": "pipCommand not pinned by hash"
+        }
+       }
+      ]
+     },
+     {
+      "ruleId": "PinnedDependenciesID",
+      "ruleIndex": 8,
+      "message": {
+       "text": "score is 8: pipCommand not pinned by hash\nClick Remediation section below to solve this issue"
+      },
+      "locations": [
+       {
+        "physicalLocation": {
+         "region": {
+          "startLine": 135,
+          "endLine": 135,
+          "snippet": {
+           "text": "pip install -e '.[dev]'"
+          }
+         },
+         "artifactLocation": {
+          "uri": ".github/workflows/python-audit.yml",
+          "uriBaseId": "%SRCROOT%"
+         }
+        },
+        "message": {
+         "text": "pipCommand not pinned by hash"
+        }
+       }
+      ]
+     },
+     {
+      "ruleId": "PinnedDependenciesID",
+      "ruleIndex": 8,
+      "message": {
+       "text": "score is 8: pipCommand not pinned by hash\nClick Remediation section below to solve this issue"
+      },
+      "locations": [
+       {
+        "physicalLocation": {
+         "region": {
+          "startLine": 135,
+          "endLine": 135,
+          "snippet": {
+           "text": "pip install -e ."
+          }
+         },
+         "artifactLocation": {
+          "uri": ".github/workflows/python-audit.yml",
+          "uriBaseId": "%SRCROOT%"
+         }
+        },
+        "message": {
+         "text": "pipCommand not pinned by hash"
+        }
+       }
+      ]
+     },
+     {
+      "ruleId": "PinnedDependenciesID",
+      "ruleIndex": 8,
+      "message": {
+       "text": "score is 8: pipCommand not pinned by hash\nClick Remediation section below to solve this issue"
+      },
+      "locations": [
+       {
+        "physicalLocation": {
+         "region": {
+          "startLine": 238,
+          "endLine": 238,
+          "snippet": {
+           "text": "python3 -m pip install --disable-pip-version-check --only-binary=:all: \\\n\t--target \"$RUNNER_TEMP/git-cliff\" git-cliff"
+          }
+         },
+         "artifactLocation": {
+          "uri": ".github/workflows/release-version.yml",
+          "uriBaseId": "%SRCROOT%"
+         }
+        },
+        "message": {
+         "text": "pipCommand not pinned by hash"
+        }
+       }
+      ]
+     }
+    ]
+   }
+  ]
+ }
+}
