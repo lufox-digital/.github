@@ -19,8 +19,8 @@ from collections.abc import Callable
 ISSUE_REPO = "lufox-digital/.github"
 
 
-def run(argv: list[str], name: str) -> str:
-    p = subprocess.run(argv, capture_output=True, text=True, check=False)
+def run(argv: list[str], name: str, env: dict[str, str] | None = None) -> str:
+    p = subprocess.run(argv, capture_output=True, text=True, check=False, env=env)
     if p.returncode != 0:
         sys.stderr.write(p.stderr)
         raise SystemExit(f"{name}: {' '.join(argv[:3])} failed")

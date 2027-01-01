@@ -115,9 +115,13 @@ no one. `.github/workflows/renovate-stuck.yml` runs daily (06:30 UTC) and on
 issue per repository whose Renovate pull requests have been open longer than
 `days` with failing checks, lists each pull request with its failing checks,
 updates the issue on later runs and closes it once nothing in the repository
-is stuck. `scripts/renovate-stuck.py --dry-run` prints the planned actions
-without writing. `GITHUB_TOKEN` reads public repositories only, so the one
-private repository is not scanned.
+is stuck. One further issue, `Renovate waiting: lufox-digital`, counts every Renovate
+pull request that is open for more than 7 days (`--waiting-days`) under what it
+waits for, for example a hold label, a pending check, a review thread or the
+merge itself; `waits_for()` in the script has the full list. `scripts/renovate-stuck.py --dry-run` prints the planned actions
+without writing. The search runs with a read-only token of the org App, because
+GitHub answers it with zero results for `GITHUB_TOKEN`; it covers public
+repositories only, because the issues are public.
 
 ## Failing scheduled workflows
 
