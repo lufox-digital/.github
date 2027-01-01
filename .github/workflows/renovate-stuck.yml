@@ -8,8 +8,14 @@
 # would have fixed. The issues land next to the template-drift ones from
 # drift-scan.yml, which are already triaged.
 #
-# GITHUB_TOKEN reads public repositories only, so the one private repository
-# in the organisation is not scanned.
+# One further issue, "Renovate waiting: lufox-digital", counts every Renovate
+# pull request that is open for more than a week under what it waits for.
+#
+# GitHub answers a search for the pull requests of an app with zero results, and
+# no error, when it comes from the GITHUB_TOKEN of a workflow (#638). So the
+# search runs with a read-only token of the org App that central-merge-queue.yml
+# uses; the issues are written with GITHUB_TOKEN. The App can read private
+# repositories, so the script limits its search to public ones.
 #
 # This is a monitoring workflow — informational only, it does not block any PR.
 
@@ -32,6 +38,8 @@ permissions: {}
 jobs:
   scan:
     name: Scan Renovate pull requests
+    # The scheduled runs of a fork would fail on the missing org secrets.
+    if: github.repository == 'lufox-digital/.github'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -48,8 +56,23 @@ jobs:
         with:
           persist-credentials: false
 
+      # No continue-on-error: without this token the search finds nothing.
+      - name: Mint read-only organisation token
+        id: app-token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ secrets.PROJECT_APP_ID }}
+          private-key: ${{ secrets.PROJECT_APP_PRIVATE_KEY }}
+          # Organisation-wide on purpose: the scan covers every public repository.
+          owner: ${{ github.repository_owner }} # zizmor: ignore[github-app] -- the point of this job
+          permission-contents: read
+          permission-pull-requests: read
+          permission-checks: read
+          permission-statuses: read
+
       - name: Open, update or close issues
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SEARCH_TOKEN: ${{ steps.app-token.outputs.token }}
           DAYS: ${{ inputs.days || 3 }}
         run: python3 scripts/renovate-stuck.py --days "$DAYS"
