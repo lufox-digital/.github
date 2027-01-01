@@ -19,7 +19,8 @@ import json, os, pathlib, sys
 args = sys.argv[1:]
 with open(os.environ["TRIVY_LOG"], "a") as log:
     log.write(json.dumps(args) + "\n")
-pathlib.Path(args[args.index("--output") + 1]).write_text('{"runs": [{"results": []}]}')
+report = {"runs": [{"results": []}]} if "sarif" in args else {"Results": []}
+pathlib.Path(args[args.index("--output") + 1]).write_text(json.dumps(report))
 """
 
 
@@ -33,39 +34,80 @@ def category(identifier):
     return identifier.rpartition("/")[0]
 
 
-class BakeScanTest(unittest.TestCase):
+class ScanStep(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = pathlib.Path(tmp.name)
+        (self.tmp / "bin").mkdir()
+        (self.tmp / "bin/trivy").write_text(TRIVY_STUB)
+        (self.tmp / "bin/trivy").chmod(0o755)
+
+    def run_step(self, name, step, **env):
+        """Run the step with this id and return the trivy calls and the outputs."""
+        script = json.loads(workflow(name, f'.jobs[].steps[]? | select(.id == "{step}") | .run'))
+        (self.tmp / "log").write_text("")
+        (self.tmp / "output").write_text("")
+        result = subprocess.run(
+            ["bash", "-eo", "pipefail", "-c", script], cwd=self.tmp, capture_output=True, text=True,
+            env={**os.environ, "PATH": f"{self.tmp / 'bin'}:{os.environ['PATH']}",
+                 "TRIVY_LOG": str(self.tmp / "log"), "GITHUB_OUTPUT": str(self.tmp / "output"), **env})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return ([json.loads(line) for line in (self.tmp / "log").read_text().splitlines()],
+                dict(line.split("=", 1) for line in (self.tmp / "output").read_text().splitlines()))
+
+    def assert_lists_every_finding(self, call):
+        self.assertEqual(call[call.index("--format") + 1], "json")
+        self.assertNotIn("--ignore-unfixed", call)
+        self.assertNotIn("--severity", call)
+
+
+class BakeScanTest(ScanStep):
     def scan(self, *refs):
         """Return the trivy calls and the automationDetails.id of each report."""
-        with tempfile.TemporaryDirectory() as folder:
-            tmp = pathlib.Path(folder)
-            (tmp / "bin").mkdir()
-            (tmp / "bin/trivy").write_text(TRIVY_STUB)
-            (tmp / "bin/trivy").chmod(0o755)
-            script = json.loads(workflow("build-container-bake.yml",
-                                         '.jobs.bake.steps[] | select(.id == "trivy") | .run'))
-            result = subprocess.run(
-                ["bash", "-eo", "pipefail", "-c", script], cwd=tmp, capture_output=True, text=True,
-                env={**os.environ, "PATH": f"{tmp / 'bin'}:{os.environ['PATH']}", "SCAN_REFS": "\n".join(refs),
-                     "SEVERITY": "CRITICAL,HIGH", "TRIVY_LOG": str(tmp / "log"), "GITHUB_OUTPUT": str(tmp / "output")})
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            calls = [json.loads(line) for line in (tmp / "log").read_text().splitlines()]
-            ids = [json.loads((tmp / f"trivy-results/scan-{number}.sarif").read_text())
-                   ["runs"][0]["automationDetails"]["id"] for number in range(1, len(refs) + 1)]
-            return calls, ids
+        calls, self.outputs = self.run_step("build-container-bake.yml", "trivy", SCAN_REFS="\n".join(refs),
+                                            SEVERITY="CRITICAL,HIGH")
+        return calls, [json.loads((self.tmp / f"trivy-results/scan-{number}.sarif").read_text())
+                       ["runs"][0]["automationDetails"]["id"] for number in range(1, len(refs) + 1)]
 
     def test_each_image_is_scanned_for_what_an_update_can_repair(self):
         calls, _ = self.scan("acme/app:1", "acme/web:1")
-        self.assertEqual([call[-1] for call in calls], ["acme/app:1", "acme/web:1"])
-        for call in calls:
+        sarif = [call for call in calls if "sarif" in call]
+        self.assertEqual([call[-1] for call in sarif], ["acme/app:1", "acme/web:1"])
+        for call in sarif:
             self.assertIn("--ignore-unfixed", call)
             self.assertEqual(call[call.index("--severity") + 1], "CRITICAL,HIGH")
+
+    def test_each_image_has_a_report_with_every_finding(self):
+        calls, _ = self.scan("acme/app:1", "acme/web:1")
+        full = [call for call in calls if "sarif" not in call]
+        self.assertEqual([call[-1] for call in full], ["acme/app:1", "acme/web:1"])
+        for call in full:
+            self.assert_lists_every_finding(call)
+        self.assertEqual(sorted(path.name for path in (self.tmp / "trivy-all-findings").iterdir()),
+                         ["acme-app-1.json", "acme-web-1.json"])
+        self.assertRegex(self.outputs["all_findings"], "^trivy-all-findings-[0-9a-f]{8}$")
 
     def test_each_image_has_its_own_category_and_the_first_keeps_the_empty_one(self):
         _, ids = self.scan("acme/app:1", "acme/web:1", "acme/cron:1")
         self.assertEqual([category(identifier) for identifier in ids], ["", "container-scan-2", "container-scan-3"])
 
 
-class ActionScanTest(unittest.TestCase):
+class ActionScanTest(ScanStep):
+    def test_every_action_scan_is_followed_by_a_report_with_every_finding(self):
+        for name in ("build-container.yml", "release-go-app.yml", "security-container.yml"):
+            with self.subTest(name):
+                calls, outputs = self.run_step(name, "all_findings", SCAN_REF="ghcr.io/acme/app@sha256:0")
+                self.assertEqual([call[-1] for call in calls], ["ghcr.io/acme/app@sha256:0"])
+                self.assert_lists_every_finding(calls[0])
+                self.assertRegex(outputs["name"], "^trivy-all-findings-app-[0-9a-f]{8}$")
+
+    def test_every_report_with_every_finding_is_kept_for_30_days(self):
+        for name in ("build-container-bake.yml", "build-container.yml", "release-go-app.yml", "security-container.yml"):
+            with self.subTest(name):
+                kept = json.loads(workflow(name, '[.jobs[].steps[]? | select(.name == "Keep the report with every finding")]'))
+                self.assertEqual([step["with"]["retention-days"] for step in kept], [30])
+
     def test_every_action_scan_reports_the_chosen_severities_that_an_update_can_repair(self):
         found = {}
         for path in sorted(WORKFLOWS.glob("*.yml")):

@@ -640,7 +640,7 @@ jobs:
           SEVERITY: ${{ inputs.trivy-severity }}
         run: |
           set -euo pipefail
-          mkdir -p trivy-results
+          mkdir -p trivy-results trivy-all-findings
           i=0
           while IFS= read -r ref; do
             [[ -z "$ref" ]] && continue
@@ -648,13 +648,19 @@ jobs:
             echo "::group::Trivy $ref"
             # Report-only (no exit-code): findings surface via SARIF/code-scanning,
             # they do not fail the build — matches build-container.yml.
-            # --ignore-unfixed: report only what an update can repair.
+            # --ignore-unfixed: report only what an update can repair. The
+            # second scan lists every finding, for the artifact below.
             trivy image \
               --ignore-unfixed \
               --format sarif \
               --output "trivy-results/scan-${i}.sarif" \
               --severity "$SEVERITY" \
               --scanners vuln,secret \
+              "$ref"
+            trivy image \
+              --format json \
+              --output "trivy-all-findings/${ref//[^A-Za-z0-9._-]/-}.json" \
+              --scanners vuln \
               "$ref"
             # Give each image's SARIF a distinct category (automationDetails.id).
             # codeql-action/upload-sarif rejects multiple runs sharing one id,
@@ -673,6 +679,17 @@ jobs:
             echo "::endgroup::"
           done <<< "$SCAN_REFS"
           echo "count=${i}" >> "$GITHUB_OUTPUT"
+          # An artifact name can occur only once in a run, and a caller can run
+          # this job in a matrix.
+          echo "all_findings=trivy-all-findings-$(openssl rand -hex 4)" >> "$GITHUB_OUTPUT"
+
+      - name: Keep the report with every finding
+        if: inputs.scan && (inputs.push || inputs.load) && steps.trivy.outputs.count != '0'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.trivy.outputs.all_findings }}
+          path: trivy-all-findings
+          retention-days: 30
 
       - name: Upload Trivy results to GitHub Security
         # Skip on merge_group: the gh-readonly-queue ref is deleted the moment
