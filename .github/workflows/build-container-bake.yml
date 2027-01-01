@@ -648,17 +648,25 @@ jobs:
             echo "::group::Trivy $ref"
             # Report-only (no exit-code): findings surface via SARIF/code-scanning,
             # they do not fail the build — matches build-container.yml.
+            # --ignore-unfixed: report only what an update can repair.
             trivy image \
+              --ignore-unfixed \
               --format sarif \
               --output "trivy-results/scan-${i}.sarif" \
               --severity "$SEVERITY" \
               --scanners vuln,secret \
               "$ref"
             # Give each image's SARIF a distinct category (automationDetails.id).
-            # codeql-action/upload-sarif rejects multiple runs sharing one
-            # category, which happens when more than one target is scanned.
+            # codeql-action/upload-sarif rejects multiple runs sharing one id,
+            # which happens when more than one target is scanned. GitHub takes
+            # the part before the last "/" as the category, and an id without
+            # a "/" has the empty category. Two images in one category replace
+            # each other's results. The first image keeps the empty category:
+            # alerts of a category that gets no more uploads stay open for ever.
+            category="container-scan-${i}"
+            if (( i > 1 )); then category+="/"; fi
             tmp="$(mktemp)"
-            jq --arg cat "container-scan-${i}" \
+            jq --arg cat "$category" \
               '.runs[].automationDetails.id = $cat' \
               "trivy-results/scan-${i}.sarif" > "$tmp"
             mv "$tmp" "trivy-results/scan-${i}.sarif"

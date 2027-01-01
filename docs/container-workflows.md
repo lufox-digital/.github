@@ -95,6 +95,17 @@ jobs:
       sarif-category: trivy-${{ matrix.tag }}
 ```
 
+## What an image scan reports
+
+Every image scan (`build-container.yml`, `build-container-bake.yml`, `release-go-app.yml` and, by
+default, `security-container.yml`) reports only findings that an update can repair, and only the
+severities of its severity input. A finding without a repair from the vendor gives the repository
+nothing to do; it is reported as soon as the vendor publishes one.
+
+`build-container-bake.yml` scans each image that it builds. The first image, in the order of the
+image names, has the empty code scanning category, the further ones have `container-scan-2`,
+`container-scan-3` and so on.
+
 ## What stays in the caller
 
 The reusable workflows deliberately do NOT cover these pieces — they need

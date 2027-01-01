@@ -331,6 +331,10 @@ jobs:
           format: "sarif"
           output: "trivy-results.sarif"
           severity: ${{ inputs.trivy-severity }}
+          # A SARIF report lists every severity unless this is set.
+          limit-severities-for-sarif: true
+          # Report only what an update can repair, as security-container.yml does.
+          ignore-unfixed: true
           scanners: "vuln,config,secret"
 
       - name: Upload Trivy results to GitHub Security
