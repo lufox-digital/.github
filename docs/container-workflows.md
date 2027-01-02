@@ -95,6 +95,22 @@ jobs:
       sarif-category: trivy-${{ matrix.tag }}
 ```
 
+## What an image scan reports
+
+Every image scan (`build-container.yml`, `build-container-bake.yml`, `release-go-app.yml` and, by
+default, `security-container.yml`) reports only findings that an update can repair, and only the
+severities of its severity input. A finding without a repair from the vendor gives the repository
+nothing to do; the first scan after the vendor publishes one reports it.
+
+Each scan also writes a report with every vulnerability, in every severity and also without a repair.
+It is the artifact `trivy-all-findings-…` of the workflow run and stays for 30 days. Findings about
+secrets and about the configuration are not in it, they stand in code scanning only. The configuration
+of the image is not in it either, because build arguments can stand there.
+
+`build-container-bake.yml` scans each image that it builds. The first image, in the order of the
+image names, has the empty code scanning category, the further ones have `container-scan-2`,
+`container-scan-3` and so on.
+
 ## What stays in the caller
 
 The reusable workflows deliberately do NOT cover these pieces — they need

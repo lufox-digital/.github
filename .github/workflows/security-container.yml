@@ -193,6 +193,37 @@ jobs:
           vuln-type: ${{ inputs.vuln-type }}
           scanners: ${{ inputs.scanners }}
 
+      - name: Write the report with every finding
+        # Code scanning shows only what an update can repair. This report also
+        # lists the other findings, in every severity. It is for reading only,
+        # so a failure here must not stop a build or a release.
+        id: all_findings
+        continue-on-error: true
+        if: ${{ !cancelled() && steps.manifest_check.outcome != 'failure' }}
+        env:
+          SCAN_REF: ${{ inputs.image-ref }}
+          # The directory of trivy-action, which already holds the database.
+          TRIVY_CACHE_DIR: ${{ github.workspace }}/.cache/trivy
+        run: |
+          set -euo pipefail
+          # Without the image configuration, because build arguments can stand there.
+          # The two filters are named, because a trivy.yaml of the caller can set them.
+          trivy image --format json --output "$RUNNER_TEMP/trivy-all-findings.json" --scanners vuln \
+            --severity UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL --ignore-unfixed=false "$SCAN_REF"
+          jq 'del(.Metadata.ImageConfig)' "$RUNNER_TEMP/trivy-all-findings.json" > trivy-all-findings.json
+          # An artifact name can occur only once in a run, and a caller can run
+          # this job in a matrix.
+          echo "name=trivy-all-findings-$(basename "${SCAN_REF%%[:@]*}")-$(openssl rand -hex 4)" >> "$GITHUB_OUTPUT"
+
+      - name: Keep the report with every finding
+        continue-on-error: true
+        if: ${{ !cancelled() && steps.all_findings.outputs.name != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.all_findings.outputs.name }}
+          path: trivy-all-findings.json
+          retention-days: 30
+
       - name: Upload SARIF to code-scanning
         # Skip on merge_group: the gh-readonly-queue ref is deleted by GitHub
         # the moment the merge completes, racing with codeql-action/upload-sarif
