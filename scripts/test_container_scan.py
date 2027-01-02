@@ -104,6 +104,13 @@ class BakeScanTest(ScanStep):
         self.scan("acme/api:v1", "acme/api-v1")
         self.assertEqual(len(list((self.tmp / "trivy-all-findings").iterdir())), 2)
 
+    def test_a_long_reference_has_a_report_and_the_next_image_is_scanned(self):
+        # 269 bytes as a file name, a Linux file system takes 255.
+        _, ids = self.scan(f"ghcr.io/acme/{'a' * 120}:{'b' * 128}", "acme/web:1")
+        self.assertEqual([category(identifier) for identifier in ids], ["", "container-scan-2"])
+        self.assertEqual(sorted(path.name[:2] for path in (self.tmp / "trivy-all-findings").iterdir()), ["1-", "2-"])
+        self.assertNotIn("::warning", self.stdout)
+
     def test_each_image_has_its_own_category_and_the_first_keeps_the_empty_one(self):
         _, ids = self.scan("acme/app:1", "acme/web:1", "acme/cron:1")
         self.assertEqual([category(identifier) for identifier in ids], ["", "container-scan-2", "container-scan-3"])

@@ -659,9 +659,11 @@ jobs:
               --severity "$SEVERITY" \
               --scanners vuln,secret \
               "$ref"
-            # The number keeps two references apart that differ in "-" and ":" only.
+            # The number keeps two references apart that differ in "-" and ":" only,
+            # or behind the cut: a file name can have 255 bytes, a reference more.
             # The two filters are named, because a trivy.yaml of the caller can set them.
-            full="${i}-${ref//[^A-Za-z0-9._-]/-}.json"
+            full="${ref//[^A-Za-z0-9._-]/-}"
+            full="${i}-${full:0:200}.json"
             if ! { trivy image \
                 --format json \
                 --output "$RUNNER_TEMP/$full" \
