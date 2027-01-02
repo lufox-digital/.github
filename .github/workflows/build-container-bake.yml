@@ -659,11 +659,14 @@ jobs:
               --severity "$SEVERITY" \
               --scanners vuln,secret \
               "$ref"
-            full="${ref//[^A-Za-z0-9._-]/-}.json"
+            # The number keeps two references apart that differ in "-" and ":" only.
+            # The two filters are named, because a trivy.yaml of the caller can set them.
+            full="${i}-${ref//[^A-Za-z0-9._-]/-}.json"
             if ! { trivy image \
                 --format json \
                 --output "$RUNNER_TEMP/$full" \
                 --scanners vuln \
+                --severity UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL --ignore-unfixed=false \
                 "$ref" \
               && jq 'del(.Metadata.ImageConfig)' "$RUNNER_TEMP/$full" > "trivy-all-findings/$full"; }; then
               rm -f "trivy-all-findings/$full"

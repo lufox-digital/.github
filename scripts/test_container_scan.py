@@ -67,8 +67,9 @@ class ScanStep(unittest.TestCase):
 
     def assert_lists_every_finding(self, call):
         self.assertEqual(call[call.index("--format") + 1], "json")
-        self.assertNotIn("--ignore-unfixed", call)
-        self.assertNotIn("--severity", call)
+        # Named, because a trivy.yaml of the caller can set both filters.
+        self.assertIn("--ignore-unfixed=false", call)
+        self.assertEqual(call[call.index("--severity") + 1], "UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL")
 
 
 class BakeScanTest(ScanStep):
@@ -94,10 +95,14 @@ class BakeScanTest(ScanStep):
         for call in full:
             self.assert_lists_every_finding(call)
         self.assertEqual(sorted(path.name for path in (self.tmp / "trivy-all-findings").iterdir()),
-                         ["acme-app-1.json", "acme-web-1.json"])
-        self.assert_kept("trivy-all-findings/acme-app-1.json")
-        self.assert_kept("trivy-all-findings/acme-web-1.json")
+                         ["1-acme-app-1.json", "2-acme-web-1.json"])
+        self.assert_kept("trivy-all-findings/1-acme-app-1.json")
+        self.assert_kept("trivy-all-findings/2-acme-web-1.json")
         self.assertRegex(self.outputs["all_findings"], "^trivy-all-findings-[0-9a-f]{8}$")
+
+    def test_two_references_that_differ_in_a_separator_only_keep_both_reports(self):
+        self.scan("acme/api:v1", "acme/api-v1")
+        self.assertEqual(len(list((self.tmp / "trivy-all-findings").iterdir())), 2)
 
     def test_each_image_has_its_own_category_and_the_first_keeps_the_empty_one(self):
         _, ids = self.scan("acme/app:1", "acme/web:1", "acme/cron:1")

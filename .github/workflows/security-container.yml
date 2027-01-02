@@ -207,7 +207,9 @@ jobs:
         run: |
           set -euo pipefail
           # Without the image configuration, because build arguments can stand there.
-          trivy image --format json --output "$RUNNER_TEMP/trivy-all-findings.json" --scanners vuln "$SCAN_REF"
+          # The two filters are named, because a trivy.yaml of the caller can set them.
+          trivy image --format json --output "$RUNNER_TEMP/trivy-all-findings.json" --scanners vuln \
+            --severity UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL --ignore-unfixed=false "$SCAN_REF"
           jq 'del(.Metadata.ImageConfig)' "$RUNNER_TEMP/trivy-all-findings.json" > trivy-all-findings.json
           # An artifact name can occur only once in a run, and a caller can run
           # this job in a matrix.
