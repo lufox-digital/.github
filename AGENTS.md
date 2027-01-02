@@ -139,6 +139,17 @@ public repositories only.
 ## Held dependency pull requests
 
 The labels `deps-no-automerge` and `deps-major` hold a pull request until a person decides.
+One exception: in a repository of this organisation, an agent that works for a maintainer of that
+repository may release a major update whose hold label Renovate set. The update may touch only
+tests, development tools or workflows, and nothing that it touches may be called by another
+repository or copied to one from `templates/`. The agent first reads what changed, and the tests
+must be green. When any part of the update ships with a product, a maintainer decides, separately
+for each pull request. When a person set a hold label or `stop-updating` on the pull request, only
+a person releases it; the timeline of the pull request shows who set each label. To release the
+update, first post a comment on the pull request that names the breaking changes and what the
+tests prove. Then remove every hold label as the last step before the merge. The release includes
+the merge: when nothing merges it afterwards, the agent approves and merges or enqueues it.
+
 GitHub carries out an armed auto-merge request and a merge queue entry without looking at
 labels, so the automation takes both away from a held pull request, whoever created them:
 
